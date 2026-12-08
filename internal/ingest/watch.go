@@ -129,15 +129,30 @@ func (tw *treeWatcher) close() error { return tw.w.Close() }
 // watchAll (re)detects the layout root and watches VIDEO_ROOT, its TeslaCam
 // subdirectory, the clip directories and every event folder. Adding a watch
 // that already exists is harmless.
+//
+// Each directory is watched before its children are listed, so a child created
+// in between is either listed here or reported as an event, never neither.
 func (tw *treeWatcher) watchAll() error {
-	tw.root = detectRoot(tw.videoRoot)
-	dirs := []string{tw.videoRoot}
-	if p := filepath.Join(tw.videoRoot, "TeslaCam"); isDir(p) {
-		dirs = append(dirs, p)
+	// VIDEO_ROOT itself must be watchable: without that watch nothing would
+	// notice the footage tree appearing later.
+	if err := tw.w.Add(tw.videoRoot); err != nil {
+		return fmt.Errorf("watch %s: %w", tw.videoRoot, err)
 	}
+	n := 1
+	addIfDir := func(p string) error {
+		if !isDir(p) {
+			return nil
+		}
+		n++
+		return tw.add(p)
+	}
+	if err := addIfDir(filepath.Join(tw.videoRoot, "TeslaCam")); err != nil {
+		return err
+	}
+	tw.root = detectRoot(tw.videoRoot)
 	for name := range layoutDirs {
-		if p := filepath.Join(tw.root, name); isDir(p) {
-			dirs = append(dirs, p)
+		if err := addIfDir(filepath.Join(tw.root, name)); err != nil {
+			return err
 		}
 	}
 	events, _, err := walkFolders(tw.root, tw.videoRoot)
@@ -145,14 +160,12 @@ func (tw *treeWatcher) watchAll() error {
 		return err
 	}
 	for _, ef := range events {
-		dirs = append(dirs, ef.absPath)
-	}
-	for _, d := range dirs {
-		if err := tw.add(d); err != nil {
+		n++
+		if err := tw.add(ef.absPath); err != nil {
 			return err
 		}
 	}
-	slog.Info("ingest: watching footage tree", "root", tw.root, "dirs", len(dirs))
+	slog.Info("ingest: watching footage tree", "root", tw.root, "dirs", n)
 	return nil
 }
 
@@ -169,7 +182,12 @@ func (tw *treeWatcher) add(dir string) error {
 // relevant at all (so irrelevant events do not hold off a pending scan). An
 // error means a directory could not be watched, so coverage is incomplete.
 func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
-	// Removals and renames away are ignored: ingest never prunes rows.
+	// VIDEO_ROOT going away takes its watch with it, and nothing above it is
+	// watched to notice a replacement.
+	if ev.Name == tw.videoRoot && (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) {
+		return false, fmt.Errorf("%s was removed or renamed", tw.videoRoot)
+	}
+	// Other removals and renames away are ignored: ingest never prunes rows.
 	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
 		return false, nil
 	}
@@ -298,24 +316,20 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		}
 	}()
 
-	retry := newDirtySet()
-	var retryC <-chan time.Time
-	var backoff time.Duration
-	run := func(d *dirtySet) {
+	retry := newRetryQueue(time.After)
+	run := func(d *dirtySet, isRetry bool) {
 		failed := scan(d)
-		if failed == nil || failed.empty() {
-			if retry.empty() {
-				backoff = 0
-			}
-			return
+		if failed == nil {
+			failed = newDirtySet()
 		}
-		retry.merge(failed)
-		backoff = min(max(2*backoff, retryMin), retryMax)
-		retryC = time.After(backoff)
-		slog.Warn("ingest: will retry failed work", "scope", retry.scope(), "in", backoff)
+		if isRetry {
+			retry.retried(failed)
+		} else {
+			retry.add(failed)
+		}
 	}
 
-	run(fullScan())
+	run(fullScan(), false)
 
 	var periodic <-chan time.Time
 	if cfg.ScanInterval > 0 {
@@ -329,7 +343,7 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 	defer quiet.Stop()
 	var deadline <-chan time.Time
 
-	flush := func() {
+	flush := func(isRetry bool) {
 		quiet.Stop()
 		deadline = nil
 		mu.Lock()
@@ -337,7 +351,7 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		pending = newDirtySet()
 		mu.Unlock()
 		if !d.empty() {
-			run(d)
+			run(d, isRetry)
 		}
 	}
 
@@ -353,23 +367,75 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 				deadline = time.After(maxWatchDelay)
 			}
 		case <-quiet.C:
-			flush()
+			flush(false)
 		case <-deadline:
-			flush()
-		case <-retryC:
-			retryC = nil
+			flush(false)
+		case <-retry.due:
 			mu.Lock()
-			pending.merge(retry)
+			pending.merge(retry.take())
 			mu.Unlock()
-			retry = newDirtySet()
-			flush()
+			flush(true)
 		case <-periodic:
 			mu.Lock()
 			pending.full = true
 			mu.Unlock()
-			flush()
+			flush(false)
 		}
 	}
+}
+
+// retryQueue holds failed work until its retry is due. A retry that is already
+// scheduled keeps its deadline when more work fails, so a stream of fresh
+// failures cannot keep postponing older ones. The delay doubles each time a
+// retry itself fails and resets once the queue drains.
+type retryQueue struct {
+	work    *dirtySet
+	backoff time.Duration
+	due     <-chan time.Time // nil while nothing is scheduled
+	after   func(time.Duration) <-chan time.Time
+}
+
+func newRetryQueue(after func(time.Duration) <-chan time.Time) *retryQueue {
+	return &retryQueue{work: newDirtySet(), after: after}
+}
+
+// add queues work that failed outside a retry.
+func (q *retryQueue) add(failed *dirtySet) {
+	if failed.empty() {
+		if q.work.empty() && q.due == nil {
+			q.backoff = 0
+		}
+		return
+	}
+	q.work.merge(failed)
+	if q.due == nil {
+		q.schedule(max(q.backoff, retryMin))
+	}
+}
+
+// take hands over the queued work when its retry is due.
+func (q *retryQueue) take() *dirtySet {
+	w := q.work
+	q.work = newDirtySet()
+	q.due = nil
+	return w
+}
+
+// retried records the outcome of a retry: what failed again is queued with
+// twice the delay.
+func (q *retryQueue) retried(failed *dirtySet) {
+	if failed.empty() {
+		q.add(failed)
+		return
+	}
+	q.work.merge(failed)
+	q.schedule(min(max(2*q.backoff, retryMin), retryMax))
+}
+
+func (q *retryQueue) schedule(d time.Duration) {
+	q.backoff = d
+	q.due = q.after(d)
+	slog.Warn("ingest: will retry failed work", "scope", q.work.scope(), "in", d)
 }
 
 func isDir(p string) bool {

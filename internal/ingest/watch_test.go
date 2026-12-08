@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -292,4 +293,84 @@ func TestWatchLoop_ReturnsWhenWatchIsLost(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("watchLoop kept running after its watcher closed")
 	}
+}
+
+func TestWatch_MissingRootIsAnError(t *testing.T) {
+	tw, err := newTreeWatcher(filepath.Join(t.TempDir(), "not-there-yet"))
+	if err == nil {
+		_ = tw.close()
+		t.Fatal("newTreeWatcher error = nil, want one so the worker polls until the tree exists")
+	}
+}
+
+func TestWatchLoop_ReturnsWhenRootIsRemoved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "footage")
+	mkdir(t, filepath.Join(root, "SavedClips"))
+	tw := newTestWatcher(t, root)
+	f := &fakeScan{calls: make(chan *dirtySet, 10)}
+	errc := make(chan error, 1)
+	go func() {
+		errc <- watchLoop(context.Background(), &config.Config{WatchDebounce: time.Second}, tw, f.scan)
+	}()
+	f.next(t) // initial scan
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("watchLoop error = nil, want one so the worker falls back to polling")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchLoop kept running after VIDEO_ROOT was removed")
+	}
+}
+
+func TestRetryQueue(t *testing.T) {
+	oldMin, oldMax := retryMin, retryMax
+	retryMin, retryMax = time.Minute, 4*time.Minute
+	t.Cleanup(func() { retryMin, retryMax = oldMin, oldMax })
+
+	var scheduled []time.Duration
+	q := newRetryQueue(func(d time.Duration) <-chan time.Time {
+		scheduled = append(scheduled, d)
+		return make(chan time.Time)
+	})
+	folder := func(name string) *dirtySet {
+		d := newDirtySet()
+		d.events[name] = eventFolder{absPath: name}
+		return d
+	}
+	want := func(step string, delays ...time.Duration) {
+		t.Helper()
+		if fmt.Sprint(scheduled) != fmt.Sprint(delays) {
+			t.Fatalf("%s: scheduled %v, want %v", step, scheduled, delays)
+		}
+	}
+
+	q.add(newDirtySet())
+	want("success schedules nothing")
+
+	q.add(folder("a"))
+	want("first failure", time.Minute)
+	q.add(folder("b"))
+	want("a later failure keeps the outstanding deadline", time.Minute)
+
+	w := q.take()
+	if len(w.events) != 2 || q.due != nil {
+		t.Fatalf("take = %v (due %v), want both folders and nothing scheduled", w.events, q.due)
+	}
+	q.retried(folder("a"))
+	want("failed retry doubles", time.Minute, 2*time.Minute)
+	q.take()
+	q.retried(folder("a"))
+	q.take()
+	q.retried(folder("a"))
+	want("capped at retryMax", time.Minute, 2*time.Minute, 4*time.Minute, 4*time.Minute)
+
+	q.take()
+	q.retried(newDirtySet())
+	q.add(folder("c"))
+	want("backoff resets once the queue drains",
+		time.Minute, 2*time.Minute, 4*time.Minute, 4*time.Minute, time.Minute)
 }
