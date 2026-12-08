@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,8 +35,6 @@ type Querier interface {
 // zone name.
 const sqlstateInvalidParameterValue = "22023"
 
-var validKinds = map[string]bool{"recent": true, "saved": true, "sentry": true}
-
 // resolveCar resolves the ?car= key (defaulting to the configured car) to a
 // car id. On failure it writes the response and returns ok=false.
 func (s *Server) resolveCar(w http.ResponseWriter, r *http.Request) (carID int64, key string, ok bool) {
@@ -46,12 +43,12 @@ func (s *Server) resolveCar(w http.ResponseWriter, r *http.Request) (carID int64
 		key = s.deps.Cfg.CarKey
 	}
 	id, err := s.deps.Querier.CarIDByKey(r.Context(), key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, codeCarNotFound, "unknown car "+strconv.Quote(key))
+		return 0, key, false
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeCarNotFound, "unknown car "+strconv.Quote(key))
-		} else {
-			writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
-		}
+		writeQueryErr(w, err, "")
 		return 0, key, false
 	}
 	return id, key, true
@@ -110,53 +107,25 @@ func (s *Server) handleClips(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
+	from, to, ok := rangeParam(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	kinds, err := parseKinds(q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
 		return
 	}
-	q := r.URL.Query()
-
-	var kinds []string
-	if k := q.Get("kind"); k != "" {
-		for part := range strings.SplitSeq(k, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			if !validKinds[part] {
-				writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid kind "+strconv.Quote(part))
-				return
-			}
-			kinds = append(kinds, part)
-		}
-	}
-
-	limit := s.deps.Cfg.ClipsDefaultLimit
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid limit")
-			return
-		}
-		limit = n
-	}
-	if limit > s.deps.Cfg.ClipsMaxLimit {
-		limit = s.deps.Cfg.ClipsMaxLimit
-	}
-	offset := 0
-	if v := q.Get("offset"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid offset")
-			return
-		}
-		offset = n
+	limit, offset, err := parsePage(q, s.deps.Cfg.ClipsDefaultLimit, s.deps.Cfg.ClipsMaxLimit)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+		return
 	}
 
 	clips, hasMore, err := s.deps.Querier.ListClips(r.Context(), carID, from, to, kinds, limit, offset)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "")
 		return
 	}
 	meta := map[string]any{"limit": limit, "offset": offset, "has_more": hasMore}
@@ -168,9 +137,8 @@ func (s *Server) handleClipMarkers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	from, to, ok := rangeParam(w, r)
+	if !ok {
 		return
 	}
 	markers, capped, err := s.deps.Querier.ClipMarkers(r.Context(), carID, from, to, s.deps.Cfg.ClipMarkersMax)
@@ -186,9 +154,8 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	from, to, ok := rangeParam(w, r)
+	if !ok {
 		return
 	}
 	pts, sampled, err := s.deps.Querier.Track(r.Context(), carID, from, to, s.deps.Cfg.TrackMaxRows)
@@ -212,36 +179,26 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClipDetail(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	id, ok := pathID(w, r, "id")
+	if !ok {
 		return
 	}
 	detail, err := s.deps.Querier.ClipDetail(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "clip not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "clip not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, detail, nil)
 }
 
 func (s *Server) handleClipTrack(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	id, ok := pathID(w, r, "id")
+	if !ok {
 		return
 	}
 	pts, err := s.deps.Querier.ClipTrack(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "clip not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "clip not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, pts, nil)

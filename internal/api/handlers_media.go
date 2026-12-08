@@ -2,75 +2,68 @@ package api
 
 import (
 	"archive/zip"
-	"errors"
 	"log/slog"
 	"net/http"
 	"path"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/jacobalberty/dashmap/internal/media"
 )
 
-func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("segment_id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+// serveFile streams the file at rel (looked up by the caller, with lookupErr
+// its lookup error) from the video root. attachment adds a download
+// Content-Disposition named after the file.
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, rel string, lookupErr error,
+	notFoundMsg, contentType string, attachment bool) {
+	if lookupErr != nil {
+		writeQueryErr(w, lookupErr, notFoundMsg)
 		return
 	}
-	rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "segment not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
-		return
+	name := ""
+	if attachment {
+		name = path.Base(rel)
 	}
-	if err := s.deps.Resolver.Serve(w, r, rel, "video/mp4", ""); err != nil {
-		slog.Warn("api: media serve failed", "rel", rel, "err", err)
+	if err := s.deps.Resolver.Serve(w, r, rel, contentType, name); err != nil {
+		slog.Warn("api: file serve failed", "path", r.URL.Path, "rel", rel, "err", err)
 		writeErr(w, http.StatusNotFound, codeNotFound, "file not found")
+	}
+}
+
+func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
+	if id, ok := pathID(w, r, "segment_id"); ok {
+		rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
+		s.serveFile(w, r, rel, err, "segment not found", "video/mp4", false)
 	}
 }
 
 func (s *Server) handleDownloadSegment(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("segment_id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
-		return
-	}
-	rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "segment not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
-		return
-	}
-	if err := s.deps.Resolver.Serve(w, r, rel, "video/mp4", path.Base(rel)); err != nil {
-		slog.Warn("api: download serve failed", "rel", rel, "err", err)
-		writeErr(w, http.StatusNotFound, codeNotFound, "file not found")
+	if id, ok := pathID(w, r, "segment_id"); ok {
+		rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
+		s.serveFile(w, r, rel, err, "segment not found", "video/mp4", true)
 	}
 }
 
+func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
+	if id, ok := pathID(w, r, "event_id"); ok {
+		rel, err := s.deps.Querier.EventThumbRelPath(r.Context(), id)
+		s.serveFile(w, r, rel, err, "thumbnail not found", "image/png", false)
+	}
+}
+
+// zipNameLayout names a clip's zip after its timestamp, like Tesla's files.
+const zipNameLayout = "2006-01-02_15-04-05"
+
 func (s *Server) handleDownloadClip(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	id, ok := pathID(w, r, "id")
+	if !ok {
 		return
 	}
 	info, err := s.deps.Querier.ClipZip(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "clip not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "clip not found")
 		return
 	}
 
-	archive := info.ClipTS.UTC().Format("2006-01-02_15-04-05") + ".zip"
+	archive := info.ClipTS.UTC().Format(zipNameLayout) + ".zip"
 	entries := make([]media.ZipEntry, 0, len(info.RelPaths))
 	for _, rel := range info.RelPaths {
 		entries = append(entries, media.ZipEntry{RelPath: rel, Name: path.Base(rel)})
@@ -87,26 +80,5 @@ func (s *Server) handleDownloadClip(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Warn("api: clip zip stream failed", "clip_id", id, "err", err)
-	}
-}
-
-func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("event_id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
-		return
-	}
-	rel, err := s.deps.Querier.EventThumbRelPath(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "thumbnail not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
-		return
-	}
-	if err := s.deps.Resolver.Serve(w, r, rel, "image/png", ""); err != nil {
-		slog.Warn("api: thumb serve failed", "rel", rel, "err", err)
-		writeErr(w, http.StatusNotFound, codeNotFound, "file not found")
 	}
 }
