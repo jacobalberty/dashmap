@@ -45,7 +45,11 @@ function eventHasSelected(ev: EventEntry): boolean {
 // ── infinite scroll ───────────────────────────────────────────────────────────
 
 const sentinel = ref<HTMLElement | null>(null)
-useInfiniteScroll(sentinel, () => store.loadMoreClips(), () => store.clips.length)
+useInfiniteScroll(
+  sentinel,
+  () => store.loadMoreClips(),
+  () => store.clips.length,
+)
 
 // ── interactions ────────────────────────────────────────────────────────────
 
@@ -100,7 +104,12 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
             @keydown="onClipKeydown($event, entry.clip.id)"
           >
             <div class="thumb-wrap">
-              <img v-if="entry.clip.thumb_url" :src="entry.clip.thumb_url" class="thumb" loading="lazy" />
+              <img
+                v-if="entry.clip.thumb_url"
+                :src="entry.clip.thumb_url"
+                class="thumb"
+                loading="lazy"
+              />
               <div v-else :class="['thumb-placeholder', `kind-bg-${entry.clip.kind}`]">
                 {{ entry.clip.kind[0].toUpperCase() }}
               </div>
@@ -108,7 +117,9 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
             <div class="clip-info">
               <div class="clip-top">
                 <span class="clip-time">{{ formatLocalTime(entry.clip.clip_ts, store.tz) }}</span>
-                <span :class="['kind-badge', `kind-${entry.clip.kind}`]">{{ entry.clip.kind }}</span>
+                <span :class="['kind-badge', `kind-${entry.clip.kind}`]">{{
+                  entry.clip.kind
+                }}</span>
                 <span v-if="!entry.clip.lat" class="no-gps">no GPS</span>
               </div>
               <div v-if="entry.clip.reason" class="clip-reason">{{ entry.clip.reason }}</div>
@@ -132,7 +143,9 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
                 :class="{ open: expandedEvents.has(entry.eventId) }"
                 :title="expandedEvents.has(entry.eventId) ? 'Collapse' : 'Expand clips'"
                 @click.stop="toggleEvent(entry.eventId)"
-              >›</button>
+              >
+                ›
+              </button>
               <span v-else class="chevron-spacer" />
 
               <div class="thumb-wrap">
@@ -152,7 +165,9 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
                 <div v-if="entry.reason" class="clip-reason">{{ entry.reason }}</div>
               </div>
 
-              <button class="play-btn" title="Play event" @click.stop="play(entry.firstClip.id)">▶</button>
+              <button class="play-btn" title="Play event" @click.stop="play(entry.firstClip.id)">
+                ▶
+              </button>
             </div>
 
             <!-- expanded minute-clips -->
@@ -167,7 +182,9 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
                 @keydown="onClipKeydown($event, clip.id)"
               >
                 <span class="sub-rail" />
-                <span class="clip-time sub-time">{{ formatLocalTime(clip.clip_ts, store.tz) }}</span>
+                <span class="clip-time sub-time">{{
+                  formatLocalTime(clip.clip_ts, store.tz)
+                }}</span>
                 <span v-if="!clip.lat" class="no-gps">no GPS</span>
                 <button class="play-btn" title="Play" @click.stop="play(clip.id)">▶</button>
               </div>
@@ -221,9 +238,15 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
   transition: background 0.08s;
 }
 
-.clip-row:hover { background: var(--bg-hover); }
-.clip-row.selected { background: var(--bg-selected); }
-.clip-row:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.clip-row:hover {
+  background: var(--bg-hover);
+}
+.clip-row.selected {
+  background: var(--bg-selected);
+}
+.clip-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
 
 .chevron {
   flex-shrink: 0;
@@ -234,14 +257,25 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
   font-size: 14px;
   cursor: pointer;
   padding: 0;
-  transition: transform 0.12s, color 0.1s;
+  transition:
+    transform 0.12s,
+    color 0.1s;
   line-height: 1;
 }
-.chevron.open { transform: rotate(90deg); }
-.chevron:hover { color: var(--text-1); }
-.chevron-spacer { width: 16px; flex-shrink: 0; }
+.chevron.open {
+  transform: rotate(90deg);
+}
+.chevron:hover {
+  color: var(--text-1);
+}
+.chevron-spacer {
+  width: 16px;
+  flex-shrink: 0;
+}
 
-.thumb-wrap { flex-shrink: 0; }
+.thumb-wrap {
+  flex-shrink: 0;
+}
 
 .thumb {
   width: 52px;
@@ -261,14 +295,23 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
   justify-content: center;
   font-size: 14px;
   font-weight: 700;
-  color: rgba(255,255,255,0.5);
+  color: rgba(255, 255, 255, 0.5);
 }
 
-.kind-bg-sentry { background: rgba(245,158,11,0.15); }
-.kind-bg-saved  { background: rgba(96,165,250,0.12); }
-.kind-bg-recent { background: rgba(148,163,184,0.08); }
+.kind-bg-sentry {
+  background: rgba(245, 158, 11, 0.15);
+}
+.kind-bg-saved {
+  background: rgba(96, 165, 250, 0.12);
+}
+.kind-bg-recent {
+  background: rgba(148, 163, 184, 0.08);
+}
 
-.clip-info { flex: 1; min-width: 0; }
+.clip-info {
+  flex: 1;
+  min-width: 0;
+}
 
 .clip-top {
   display: flex;
@@ -294,9 +337,18 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
   letter-spacing: 0.4px;
 }
 
-.kind-sentry { background: rgba(245,158,11,0.12); color: var(--kind-sentry); }
-.kind-saved  { background: rgba(96,165,250,0.12); color: var(--kind-saved); }
-.kind-recent { background: rgba(148,163,184,0.08); color: var(--kind-recent); }
+.kind-sentry {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--kind-sentry);
+}
+.kind-saved {
+  background: rgba(96, 165, 250, 0.12);
+  color: var(--kind-saved);
+}
+.kind-recent {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--kind-recent);
+}
 
 .clip-count {
   font-size: 10px;
@@ -360,10 +412,17 @@ function onEventKeydown(e: KeyboardEvent, ev: EventEntry) {
 }
 
 .clip-row:hover .play-btn,
-.clip-row.selected .play-btn { opacity: 1; }
-.play-btn:hover { color: var(--accent); background: var(--accent-muted); }
+.clip-row.selected .play-btn {
+  opacity: 1;
+}
+.play-btn:hover {
+  color: var(--accent);
+  background: var(--accent-muted);
+}
 
-.sentinel { height: 1px; }
+.sentinel {
+  height: 1px;
+}
 
 .load-more-spinner {
   text-align: center;

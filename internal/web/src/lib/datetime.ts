@@ -116,8 +116,18 @@ export function formatLocalDate(ts: string, tz: string): string {
   const pd = zdt.toPlainDate()
   const dow = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][pd.dayOfWeek - 1]
   const month = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ][pd.month - 1]
   return `${dow} ${month} ${pd.day}`
 }
@@ -126,8 +136,18 @@ export function formatLocalDate(ts: string, tz: string): string {
 export function formatDateHeader(d: Temporal.PlainDate): string {
   const dow = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d.dayOfWeek - 1]
   const month = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ][d.month - 1]
   return `${dow}, ${month} ${d.day}, ${d.year}`
 }

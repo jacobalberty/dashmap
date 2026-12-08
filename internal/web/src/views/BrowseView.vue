@@ -38,35 +38,38 @@ onMounted(async () => {
 })
 
 // Sync range to URL (push = adds history entry).
+watch([() => store.rangeFrom, () => store.rangeTo], ([from, to]) => {
+  if (!from || !to) return
+  const q: Record<string, string> = { ...flatQuery(route.query) }
+  q.from = from.toString()
+  q.to = to.toString()
+  delete q.sel
+  router.push({ query: q })
+})
+
+// Sync selection to URL (replace = no history spam).
 watch(
-  [() => store.rangeFrom, () => store.rangeTo],
-  ([from, to]) => {
-    if (!from || !to) return
-    const q: Record<string, string> = { ...flatQuery(route.query) }
-    q.from = from.toString()
-    q.to = to.toString()
-    delete q.sel
-    router.push({ query: q })
+  () => store.selectedClipId,
+  (id) => {
+    const q = { ...flatQuery(route.query) }
+    if (id != null) {
+      q.sel = String(id)
+    } else {
+      delete q.sel
+    }
+    router.replace({ query: q })
   },
 )
 
-// Sync selection to URL (replace = no history spam).
-watch(() => store.selectedClipId, (id) => {
-  const q = { ...flatQuery(route.query) }
-  if (id != null) {
-    q.sel = String(id)
-  } else {
-    delete q.sel
-  }
-  router.replace({ query: q })
-})
-
 // Sync car to URL.
-watch(() => store.selectedCarKey, (key) => {
-  if (!key) return
-  const q = { ...flatQuery(route.query), car: key }
-  router.replace({ query: q })
-})
+watch(
+  () => store.selectedCarKey,
+  (key) => {
+    if (!key) return
+    const q = { ...flatQuery(route.query), car: key }
+    router.replace({ query: q })
+  },
+)
 
 function flatQuery(q: typeof route.query): Record<string, string> {
   // Map avoids writing user-controlled keys as object properties

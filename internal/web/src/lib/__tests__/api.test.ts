@@ -56,11 +56,20 @@ describe('getClips', () => {
   it('passes limit and offset as query params', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ data: [], meta: { limit: 50, offset: 50, has_more: false }, error: null }),
+      json: async () => ({
+        data: [],
+        meta: { limit: 50, offset: 50, has_more: false },
+        error: null,
+      }),
     })
     vi.stubGlobal('fetch', fetchMock)
     const { getClips } = await import('../api')
-    await getClips({ from: '2026-05-01T00:00:00Z', to: '2026-05-02T00:00:00Z', limit: 50, offset: 50 })
+    await getClips({
+      from: '2026-05-01T00:00:00Z',
+      to: '2026-05-02T00:00:00Z',
+      limit: 50,
+      offset: 50,
+    })
     const url: string = fetchMock.mock.calls[0][0] as string
     expect(url).toContain('limit=50')
     expect(url).toContain('offset=50')
@@ -107,7 +116,9 @@ describe('non-envelope responses', () => {
 
 describe('request options', () => {
   it('passes the abort signal to fetch', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {}, error: null }) })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: async () => ({ data: {}, error: null }) })
     vi.stubGlobal('fetch', fetchMock)
     const { getClipDetail } = await import('../api')
     const ctrl = new AbortController()

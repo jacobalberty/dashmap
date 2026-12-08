@@ -12,6 +12,7 @@
     "typecheck": "vue-tsc --build",
     "lint": "eslint . --ext .vue,.ts,.tsx",
     "format": "prettier --write \"src/**/*.{vue,ts,tsx}\"",
+    "format:check": "prettier --check \"src/**/*.{vue,ts,tsx}\"",
     "preview": "vite preview",
     "test": "vitest run"
   },

@@ -24,8 +24,18 @@ const dayMap = computed(() => {
 const monthLabel = computed(() => {
   const ym = store.calendarMonth
   const months = [
-    'January','February','March','April','May','June',
-    'July','August','September','October','November','December',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
   ]
   return `${months[ym.month - 1]} ${ym.year}`
 })
@@ -35,7 +45,9 @@ const monthLabel = computed(() => {
 // loaded in the map and list until the second click.
 const pending = computed(() => store.pendingStart)
 const committed = computed(() =>
-  !pending.value && store.rangeFrom && store.rangeTo ? { from: store.rangeFrom, to: store.rangeTo } : null,
+  !pending.value && store.rangeFrom && store.rangeTo
+    ? { from: store.rangeFrom, to: store.rangeTo }
+    : null,
 )
 
 function isRangeStart(d: Temporal.PlainDate): boolean {
@@ -66,7 +78,8 @@ function cellClass(d: Temporal.PlainDate | null): string[] {
   if (isRangeStart(d)) classes.push('range-start')
   if (isRangeEnd(d)) classes.push('range-end')
   if (isDisabled(d)) classes.push('disabled')
-  if (pending.value && Temporal.PlainDate.compare(d, pending.value) === 0) classes.push('first-click')
+  if (pending.value && Temporal.PlainDate.compare(d, pending.value) === 0)
+    classes.push('first-click')
   return classes
 }
 
@@ -117,7 +130,9 @@ function nextMonth() {
     <div v-if="store.calendarLoading" class="cal-loading">…</div>
 
     <div v-else class="cal-grid">
-      <div v-for="d in ['Mo','Tu','We','Th','Fr','Sa','Su']" :key="d" class="dow-header">{{ d }}</div>
+      <div v-for="d in ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']" :key="d" class="dow-header">
+        {{ d }}
+      </div>
       <div
         v-for="(cell, i) in grid"
         :key="i"
@@ -171,9 +186,16 @@ function nextMonth() {
   border-radius: 4px;
   line-height: 1;
 }
-.nav-btn:hover { background: var(--bg-hover); color: var(--text-1); }
+.nav-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
 
-.cal-loading { text-align: center; color: var(--text-3); padding: 20px; }
+.cal-loading {
+  text-align: center;
+  color: var(--text-3);
+  padding: 20px;
+}
 
 .cal-grid {
   display: grid;
@@ -203,19 +225,43 @@ function nextMonth() {
   user-select: none;
 }
 
-.cell.empty { cursor: default; }
-.cell.disabled { opacity: 0.25; cursor: not-allowed; }
-.cell:not(.empty):not(.disabled):hover { background: var(--bg-hover); color: var(--text-1); }
+.cell.empty {
+  cursor: default;
+}
+.cell.disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+.cell:not(.empty):not(.disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
 
 /* Density shading */
-.density-none { color: var(--text-3); }
-.density-low  { color: var(--text-2); background: rgba(79,142,247,0.08); }
-.density-mid  { color: var(--text-1); background: rgba(79,142,247,0.18); }
-.density-high { color: var(--text-1); background: rgba(79,142,247,0.32); font-weight: 600; }
+.density-none {
+  color: var(--text-3);
+}
+.density-low {
+  color: var(--text-2);
+  background: rgba(79, 142, 247, 0.08);
+}
+.density-mid {
+  color: var(--text-1);
+  background: rgba(79, 142, 247, 0.18);
+}
+.density-high {
+  color: var(--text-1);
+  background: rgba(79, 142, 247, 0.32);
+  font-weight: 600;
+}
 
 /* Range highlight */
-.in-range { background: var(--accent-muted); color: var(--text-1); }
-.range-start, .range-end {
+.in-range {
+  background: var(--accent-muted);
+  color: var(--text-1);
+}
+.range-start,
+.range-end {
   background: var(--accent) !important;
   color: #fff !important;
   font-weight: 600;
@@ -235,7 +281,11 @@ function nextMonth() {
   color: var(--text-3);
 }
 
-.leg-item { display: flex; align-items: center; gap: 4px; }
+.leg-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 
 .leg-swatch {
   display: inline-block;
@@ -244,5 +294,8 @@ function nextMonth() {
   border-radius: 2px;
 }
 
-.leg-hint { margin-left: auto; font-style: italic; }
+.leg-hint {
+  margin-left: auto;
+  font-style: italic;
+}
 </style>

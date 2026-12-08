@@ -7,7 +7,7 @@ import { useMapLifecycle } from '@/composables/useMapLifecycle'
 import { computeBounds } from '@/lib/geo'
 
 const props = defineProps<{
-  track: ClipTrackPoint[]  // ordered GPS points for this clip
+  track: ClipTrackPoint[] // ordered GPS points for this clip
   currentLat: number | null
   currentLon: number | null
   currentHeading: number | null
@@ -55,7 +55,9 @@ function stubFC(): GeoJSON.FeatureCollection {
 function dotFC(lat: number, lon: number): GeoJSON.FeatureCollection {
   return {
     type: 'FeatureCollection',
-    features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} }],
+    features: [
+      { type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: {} },
+    ],
   }
 }
 
@@ -63,14 +65,16 @@ function trackFC(): GeoJSON.FeatureCollection {
   if (props.track.length < 2) return emptyFC()
   return {
     type: 'FeatureCollection',
-    features: [{
-      type: 'Feature',
-      geometry: {
-        type: 'LineString',
-        coordinates: props.track.map((p) => [p.lon, p.lat]),
+    features: [
+      {
+        type: 'Feature',
+        geometry: {
+          type: 'LineString',
+          coordinates: props.track.map((p) => [p.lon, p.lat]),
+        },
+        properties: {},
       },
-      properties: {},
-    }],
+    ],
   }
 }
 
@@ -92,7 +96,6 @@ const { ready } = useMapLifecycle(container, {
 })
 
 function addLayers(map: maplibregl.Map) {
-
   // Stub source: dashed/faded estimated segments at the head and tail of the
   // clip, rendered below the solid track so the real path wins at junctions.
   map.addSource(STUB_SRC, { type: 'geojson', data: stubFC() })
@@ -101,7 +104,12 @@ function addLayers(map: maplibregl.Map) {
     type: 'line',
     source: STUB_SRC,
     layout: { 'line-join': 'round', 'line-cap': 'round' },
-    paint: { 'line-color': '#4f8ef7', 'line-width': 2, 'line-opacity': 0.4, 'line-dasharray': [3, 3] },
+    paint: {
+      'line-color': '#4f8ef7',
+      'line-width': 2,
+      'line-opacity': 0.4,
+      'line-dasharray': [3, 3],
+    },
   })
   map.addLayer({
     id: STUB_HIT_LAYER,
@@ -200,23 +208,17 @@ function addLayers(map: maplibregl.Map) {
 }
 
 // Update the dot when currentLat/Lon changes, and once the map is ready.
-watch(
-  [ready, () => props.currentLat, () => props.currentLon],
-  ([isReady, lat, lon]) => {
-    if (!isReady || !map || lat === null || lon === null) return
-    ;(map.getSource(DOT_SRC) as maplibregl.GeoJSONSource)?.setData(dotFC(lat, lon))
-  },
-)
+watch([ready, () => props.currentLat, () => props.currentLon], ([isReady, lat, lon]) => {
+  if (!isReady || !map || lat === null || lon === null) return
+  ;(map.getSource(DOT_SRC) as maplibregl.GeoJSONSource)?.setData(dotFC(lat, lon))
+})
 
 // Update stub geometry when stubs arrive (after video duration loads), and
 // once the map is ready.
-watch(
-  [ready, () => props.headStub, () => props.tailStub],
-  ([isReady]) => {
-    if (!isReady || !map) return
-    ;(map.getSource(STUB_SRC) as maplibregl.GeoJSONSource)?.setData(stubFC())
-  },
-)
+watch([ready, () => props.headStub, () => props.tailStub], ([isReady]) => {
+  if (!isReady || !map) return
+  ;(map.getSource(STUB_SRC) as maplibregl.GeoJSONSource)?.setData(stubFC())
+})
 </script>
 
 <template>

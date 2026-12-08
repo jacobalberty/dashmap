@@ -21,8 +21,7 @@ export function initPMTilesProtocol() {
 }
 
 const SPRITES = 'https://protomaps.github.io/basemaps-assets/sprites/v4/dark'
-const GLYPHS =
-  'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf'
+const GLYPHS = 'https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf'
 const SOURCE_NAME = 'protomaps'
 
 export function createBasemapStyle(): StyleSpecification {

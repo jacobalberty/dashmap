@@ -2,20 +2,8 @@ import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { Temporal } from 'temporal-polyfill'
 import type { Car, CalendarDay, ClipListItem, ClipMarker, TrackPoint, TrackMeta } from '@/types'
-import {
-  getCars,
-  getCalendar,
-  getClips,
-  getClipMarkers,
-  getTrack,
-  getStatus,
-} from '@/lib/api'
-import {
-  localTz,
-  currentMonth,
-  rangeToUTC,
-  monthBoundsUTC,
-} from '@/lib/datetime'
+import { getCars, getCalendar, getClips, getClipMarkers, getTrack, getStatus } from '@/lib/api'
+import { localTz, currentMonth, rangeToUTC, monthBoundsUTC } from '@/lib/datetime'
 
 // Clips are listed a page at a time as the list scrolls.
 const CLIP_PAGE_SIZE = 100

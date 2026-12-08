@@ -14,7 +14,13 @@ import {
   SPIDER_LEGS_SRC,
 } from '@/lib/trackMapLayers'
 import { useMapLifecycle } from '@/composables/useMapLifecycle'
-import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, spiderGeoJSON, computeBounds } from '@/lib/geo'
+import {
+  runsToGeoJSON,
+  runEndpointsGeoJSON,
+  markersToGeoJSON,
+  spiderGeoJSON,
+  computeBounds,
+} from '@/lib/geo'
 import type { ClipMarker } from '@/types'
 import { buildClipPopup } from '@/lib/clipPopup'
 
@@ -51,8 +57,12 @@ function addLayers(map: maplibregl.Map) {
 
   // Cursor changes
   for (const layer of ['markers-clusters', 'markers-unclustered', 'spider-markers']) {
-    map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer' })
-    map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = '' })
+    map.on('mouseenter', layer, () => {
+      map.getCanvas().style.cursor = 'pointer'
+    })
+    map.on('mouseleave', layer, () => {
+      map.getCanvas().style.cursor = ''
+    })
   }
 }
 
@@ -65,9 +75,13 @@ onUnmounted(() => {
 
 // Depends on `ready` too, so data that arrived before the map loaded (or was
 // already in the store when the view remounted) is drawn once it has.
-watch([ready, () => store.trackRuns, () => store.markers], ([isReady, runs, markers]) => {
-  if (isReady) updateMapData(runs, markers)
-}, { immediate: true })
+watch(
+  [ready, () => store.trackRuns, () => store.markers],
+  ([isReady, runs, markers]) => {
+    if (isReady) updateMapData(runs, markers)
+  },
+  { immediate: true },
+)
 
 watch([ready, () => store.selectedClipId], ([isReady, id]) => {
   if (isReady) updateSelectedPaint(id)
@@ -81,15 +95,23 @@ watch([ready, showTrack], ([isReady, v]) => {
   }
 })
 
-watch(() => store.markersCapped, (capped) => {
-  noticeText.value = capped ? 'Showing a sample of markers — narrow the range for full detail.' : null
-})
+watch(
+  () => store.markersCapped,
+  (capped) => {
+    noticeText.value = capped
+      ? 'Showing a sample of markers — narrow the range for full detail.'
+      : null
+  },
+)
 
-watch(() => store.trackMeta, (meta) => {
-  if (meta?.thinned && !store.markersCapped) {
-    noticeText.value = 'Track simplified — narrow the range for full resolution.'
-  }
-})
+watch(
+  () => store.trackMeta,
+  (meta) => {
+    if (meta?.thinned && !store.markersCapped) {
+      noticeText.value = 'Track simplified — narrow the range for full resolution.'
+    }
+  },
+)
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -279,8 +301,15 @@ function showPopup(clipId: number, coords: [number, number]) {
       <span>Loading…</span>
     </div>
 
-    <div v-if="store.hasRange && store.markers.length === 0 && store.trackRuns.length === 0 && !store.mapLoading"
-         class="map-empty">
+    <div
+      v-if="
+        store.hasRange &&
+        store.markers.length === 0 &&
+        store.trackRuns.length === 0 &&
+        !store.mapLoading
+      "
+      class="map-empty"
+    >
       No GPS data in this range.
     </div>
   </div>
@@ -306,7 +335,7 @@ function showPopup(clipId: number, coords: [number, number]) {
 }
 
 .track-toggle {
-  background: rgba(19,20,26,0.88);
+  background: rgba(19, 20, 26, 0.88);
   border: 1px solid var(--border);
   color: var(--text-2);
   border-radius: var(--radius);
@@ -315,15 +344,19 @@ function showPopup(clipId: number, coords: [number, number]) {
   cursor: pointer;
   backdrop-filter: blur(4px);
 }
-.track-toggle:hover { color: var(--text-1); }
-.track-toggle.active { color: #4f8ef7; }
+.track-toggle:hover {
+  color: var(--text-1);
+}
+.track-toggle.active {
+  color: #4f8ef7;
+}
 
 .map-notice {
   position: absolute;
   bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(19,20,26,0.9);
+  background: rgba(19, 20, 26, 0.9);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 12px 6px 10px;
@@ -352,7 +385,7 @@ function showPopup(clipId: number, coords: [number, number]) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14,15,17,0.35);
+  background: rgba(14, 15, 17, 0.35);
   font-size: 13px;
   color: var(--text-2);
   pointer-events: none;
@@ -364,7 +397,7 @@ function showPopup(clipId: number, coords: [number, number]) {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background: rgba(19,20,26,0.85);
+  background: rgba(19, 20, 26, 0.85);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px 20px;
@@ -379,10 +412,12 @@ function showPopup(clipId: number, coords: [number, number]) {
 .maplibregl-popup-content {
   background: transparent !important;
   padding: 0 !important;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.5) !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5) !important;
   border-radius: 6px !important;
 }
-.maplibregl-popup-tip { display: none !important; }
+.maplibregl-popup-tip {
+  display: none !important;
+}
 
 .clip-popup {
   background: #1a1c23;
@@ -391,11 +426,30 @@ function showPopup(clipId: number, coords: [number, number]) {
   min-width: 140px;
   font-family: system-ui;
 }
-.clip-popup__header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.clip-popup__time { font-size: 12px; font-weight: 600; color: #e2e4ea; }
-.clip-popup__kind { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
-.clip-popup__meta { font-size: 10px; color: #9199a6; }
-.clip-popup__city { margin-top: 2px; }
+.clip-popup__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.clip-popup__time {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e4ea;
+}
+.clip-popup__kind {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.clip-popup__meta {
+  font-size: 10px;
+  color: #9199a6;
+}
+.clip-popup__city {
+  margin-top: 2px;
+}
 .clip-popup__play {
   margin-top: 6px;
   width: 100%;

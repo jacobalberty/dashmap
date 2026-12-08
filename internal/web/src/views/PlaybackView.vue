@@ -28,7 +28,10 @@ const sync = usePlaybackSync()
 // ── prefs (localStorage) ──────────────────────────────────────────────────────
 
 const prefs = usePlaybackPrefs()
-watch(() => prefs.value.rate, (r) => sync.setRate(r))
+watch(
+  () => prefs.value.rate,
+  (r) => sync.setRate(r),
+)
 
 // ── derived telemetry ─────────────────────────────────────────────────────────
 
@@ -107,8 +110,8 @@ watch(sync.playing, (nowPlaying, wasPlaying) => {
   // Detect transition to stopped after playback was running.
   if (!nowPlaying && wasPlaying && clip.value && prefs.value.autoplayNext) {
     // The 'ended' event sets playing=false; check if we're actually at the end.
-    const atEnd = sync.duration.value > 0 &&
-      Math.abs(sync.currentTime.value - sync.duration.value) < 0.5
+    const atEnd =
+      sync.duration.value > 0 && Math.abs(sync.currentTime.value - sync.duration.value) < 0.5
     if (atEnd && clip.value.next_clip_id) {
       autoplayPending = true
       router.push(`/clip/${clip.value.next_clip_id}`)
@@ -133,7 +136,8 @@ usePlaybackKeyboard((sc) => {
       if (clip.value?.next_clip_id) router.push(`/clip/${clip.value.next_clip_id}`)
       break
     case 'focusCamera':
-      if (clip.value && sc.index < clip.value.segments.length) cameraGridRef.value?.focusIndex(sc.index)
+      if (clip.value && sc.index < clip.value.segments.length)
+        cameraGridRef.value?.focusIndex(sc.index)
       break
   }
 })
@@ -175,13 +179,17 @@ function onMapSeek(ll: { lng: number; lat: number }) {
           class="nav-btn"
           @click="router.push(`/clip/${clip.prev_clip_id}`)"
           title="Previous clip"
-        >← prev</button>
+        >
+          ← prev
+        </button>
         <button
           v-if="clip.next_clip_id"
           class="nav-btn"
           @click="router.push(`/clip/${clip.next_clip_id}`)"
           title="Next clip"
-        >next →</button>
+        >
+          next →
+        </button>
       </template>
     </div>
 
@@ -220,7 +228,9 @@ function onMapSeek(ll: { lng: number; lat: number }) {
             class="map-show-btn"
             @click="prefs.mapExpanded = true"
             title="Show map"
-          >🗺</button>
+          >
+            🗺
+          </button>
         </div>
 
         <!-- Transport -->
@@ -234,7 +244,12 @@ function onMapSeek(ll: { lng: number; lat: number }) {
           @scrub="sync.scrub($event)"
           @seek="sync.seek($event)"
           @seek-by="sync.seekBy($event)"
-          @set-rate="(r) => { sync.setRate(r); prefs.rate = r }"
+          @set-rate="
+            (r) => {
+              sync.setRate(r)
+              prefs.rate = r
+            }
+          "
           @fullscreen="onFullscreen"
         />
 
@@ -260,11 +275,15 @@ function onMapSeek(ll: { lng: number; lat: number }) {
             <button
               :class="['unit-btn', { active: prefs.speedUnit === 'mph' }]"
               @click="prefs.speedUnit = 'mph'"
-            >mph</button>
+            >
+              mph
+            </button>
             <button
               :class="['unit-btn', { active: prefs.speedUnit === 'kmh' }]"
               @click="prefs.speedUnit = 'kmh'"
-            >km/h</button>
+            >
+              km/h
+            </button>
           </label>
         </div>
       </div>
@@ -291,9 +310,12 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   flex-shrink: 0;
 }
 
-.spacer { flex: 1; }
+.spacer {
+  flex: 1;
+}
 
-.back-btn, .nav-btn {
+.back-btn,
+.nav-btn {
   background: var(--bg-surface, #1a1c23);
   border: 1px solid var(--border, #2a2c35);
   color: var(--text-2, #9199a6);
@@ -302,10 +324,21 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   font-size: 12px;
   cursor: pointer;
 }
-.back-btn:hover, .nav-btn:hover { color: var(--text-1, #e2e4ea); background: var(--bg-hover, rgba(255,255,255,0.06)); }
+.back-btn:hover,
+.nav-btn:hover {
+  color: var(--text-1, #e2e4ea);
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
 
-.clip-date { font-size: 14px; font-weight: 500; color: var(--text-1, #e2e4ea); }
-.clip-reason { font-size: 12px; color: var(--text-2, #9199a6); }
+.clip-date {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-1, #e2e4ea);
+}
+.clip-reason {
+  font-size: 12px;
+  color: var(--text-2, #9199a6);
+}
 
 .kind-badge {
   display: inline-block;
@@ -316,9 +349,18 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
-.kind-sentry { background: rgba(245,158,11,0.15); color: var(--kind-sentry, #f59e0b); }
-.kind-saved  { background: rgba(96,165,250,0.15); color: var(--kind-saved, #60a5fa); }
-.kind-recent { background: rgba(148,163,184,0.1); color: var(--kind-recent, #94a3b8); }
+.kind-sentry {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--kind-sentry, #f59e0b);
+}
+.kind-saved {
+  background: rgba(96, 165, 250, 0.15);
+  color: var(--kind-saved, #60a5fa);
+}
+.kind-recent {
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--kind-recent, #94a3b8);
+}
 
 .player-body {
   flex: 1;
@@ -342,8 +384,8 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   height: 160px;
   border-radius: 6px;
   overflow: hidden;
-  border: 1px solid rgba(255,255,255,0.15);
-  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
   z-index: 10;
 }
 
@@ -351,7 +393,7 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   position: absolute;
   top: 4px;
   right: 4px;
-  background: rgba(19,20,26,0.85);
+  background: rgba(19, 20, 26, 0.85);
   border: none;
   color: var(--text-2, #9199a6);
   border-radius: 3px;
@@ -364,13 +406,15 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   justify-content: center;
   z-index: 11;
 }
-.map-close:hover { color: var(--text-1, #e2e4ea); }
+.map-close:hover {
+  color: var(--text-1, #e2e4ea);
+}
 
 .map-show-btn {
   position: absolute;
   bottom: 12px;
   right: 12px;
-  background: rgba(19,20,26,0.85);
+  background: rgba(19, 20, 26, 0.85);
   border: 1px solid var(--border, #2a2c35);
   color: var(--text-2, #9199a6);
   border-radius: 5px;
@@ -379,7 +423,9 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   cursor: pointer;
   z-index: 10;
 }
-.map-show-btn:hover { color: var(--text-1, #e2e4ea); }
+.map-show-btn:hover {
+  color: var(--text-1, #e2e4ea);
+}
 
 .options-bar {
   display: flex;
@@ -401,7 +447,9 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   user-select: none;
 }
 
-.unit-toggle { gap: 4px; }
+.unit-toggle {
+  gap: 4px;
+}
 
 .unit-btn {
   background: none;
@@ -413,7 +461,7 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   cursor: pointer;
 }
 .unit-btn.active {
-  background: rgba(79,142,247,0.12);
+  background: rgba(79, 142, 247, 0.12);
   color: var(--accent, #4f8ef7);
   border-color: var(--accent, #4f8ef7);
 }
@@ -426,5 +474,7 @@ function onMapSeek(ll: { lng: number; lat: number }) {
   color: var(--text-2, #9199a6);
   font-size: 14px;
 }
-.state-msg.error { color: #f87171; }
+.state-msg.error {
+  color: #f87171;
+}
 </style>

@@ -16,7 +16,11 @@ type PopupClip = Pick<ClipListItem, 'clip_ts' | 'kind' | 'reason' | 'city'>
  * play button gets a real listener instead of an inline onclick (which a CSP
  * would block anyway).
  */
-export function buildClipPopup(clip: PopupClip, onPlay: () => void, doc: Document = document): HTMLElement {
+export function buildClipPopup(
+  clip: PopupClip,
+  onPlay: () => void,
+  doc: Document = document,
+): HTMLElement {
   const el = (tag: string, className: string, text?: string) => {
     const node = doc.createElement(tag)
     node.className = className

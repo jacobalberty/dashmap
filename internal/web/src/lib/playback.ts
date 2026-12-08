@@ -8,8 +8,8 @@ export interface Telemetry {
   lon: number
   speedMps: number
   headingDeg: number
-  gear: number       // 0=P 1=D 2=R 3=N
-  autopilot: number  // 0=none 1=FSD 2=Autosteer 3=TACC
+  gear: number // 0=P 1=D 2=R 3=N
+  autopilot: number // 0=none 1=FSD 2=Autosteer 3=TACC
   blinkerLeft: boolean
   blinkerRight: boolean
   brakeApplied: boolean
@@ -90,15 +90,11 @@ function lerpNum(a: number, b: number, t: number): number {
 
 function lerpHeading(a: number, b: number, t: number): number {
   // Shortest-arc interpolation so 350°→10° goes through 0° not 180°.
-  const diff = (((b - a + 180) % 360) + 360) % 360 - 180
-  return ((a + diff * t) % 360 + 360) % 360
+  const diff = ((((b - a + 180) % 360) + 360) % 360) - 180
+  return (((a + diff * t) % 360) + 360) % 360
 }
 
-function lerpNullable(
-  a: number | null,
-  b: number | null,
-  t: number,
-): number | null {
+function lerpNullable(a: number | null, b: number | null, t: number): number | null {
   if (a === null || b === null) return null
   return lerpNum(a, b, t)
 }
@@ -146,10 +142,7 @@ function pointToTelemetry(p: PreparedPoint): Telemetry {
   }
 }
 
-export function backendTelemetry(
-  clipTsMs: number,
-  raw: ClipTrackPoint[],
-): TelemetrySource {
+export function backendTelemetry(clipTsMs: number, raw: ClipTrackPoint[]): TelemetrySource {
   const pts = preparePoints(clipTsMs, raw)
   const hasGps = pts.length > 0
 
@@ -257,7 +250,10 @@ export function extendTrack(
       const distM = speed * Math.min(firstTSec, STUB_CAP_S)
       const [newLat, newLon] = offsetLatLon(first.lat, first.lon, distM, heading + 180)
       points.unshift({ ...first, ts: ts0, lat: newLat, lon: newLon })
-      headStub = [[newLon, newLat], [first.lon, first.lat]]
+      headStub = [
+        [newLon, newLat],
+        [first.lon, first.lat],
+      ]
     } else {
       points.unshift({ ...first, ts: ts0 })
     }
@@ -272,7 +268,10 @@ export function extendTrack(
       const distM = speed * Math.min(durationSec - lastTSec, STUB_CAP_S)
       const [newLat, newLon] = offsetLatLon(last.lat, last.lon, distM, heading)
       points.push({ ...last, ts: tsEnd, lat: newLat, lon: newLon })
-      tailStub = [[last.lon, last.lat], [newLon, newLat]]
+      tailStub = [
+        [last.lon, last.lat],
+        [newLon, newLat],
+      ]
     } else {
       points.push({ ...last, ts: tsEnd })
     }
@@ -312,6 +311,10 @@ export function headingCardinal(deg: number): string {
  */
 export const RESYNC_THRESHOLD_S = 0.1
 
-export function shouldResync(masterT: number, slaveT: number, threshold = RESYNC_THRESHOLD_S): boolean {
+export function shouldResync(
+  masterT: number,
+  slaveT: number,
+  threshold = RESYNC_THRESHOLD_S,
+): boolean {
   return Math.abs(masterT - slaveT) > threshold
 }

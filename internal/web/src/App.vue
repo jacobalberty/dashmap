@@ -58,7 +58,11 @@ function onCarChange(e: Event) {
         </div>
         <div v-else-if="carLabel" class="car-label">{{ carLabel }}</div>
 
-        <div class="live-dot" :class="{ live: store.isLive }" :title="store.isLive ? 'Live — ingest worker running' : 'Ingest worker not running'">
+        <div
+          class="live-dot"
+          :class="{ live: store.isLive }"
+          :title="store.isLive ? 'Live — ingest worker running' : 'Ingest worker not running'"
+        >
           <span class="dot" />
           <span class="live-text">{{ store.isLive ? 'Live' : 'Stale' }}</span>
         </div>
@@ -70,7 +74,13 @@ function onCarChange(e: Event) {
 </template>
 
 <style>
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
 :root {
   --sidebar-w: 340px;
@@ -80,12 +90,12 @@ function onCarChange(e: Event) {
   --bg-surface: #1a1c23;
   --bg-hover: #20222b;
   --bg-selected: #1b2a45;
-  --border: rgba(255,255,255,0.07);
+  --border: rgba(255, 255, 255, 0.07);
   --text-1: #e2e4ea;
   --text-2: #9199a6;
   --text-3: #555d6a;
   --accent: #4f8ef7;
-  --accent-muted: rgba(79,142,247,0.14);
+  --accent-muted: rgba(79, 142, 247, 0.14);
   --kind-sentry: #f59e0b;
   --kind-saved: #60a5fa;
   --kind-recent: #94a3b8;
@@ -95,7 +105,9 @@ function onCarChange(e: Event) {
   color: var(--text-1);
 }
 
-html, body, #app {
+html,
+body,
+#app {
   height: 100%;
   background: var(--bg-app);
   overflow: hidden;
@@ -169,10 +181,12 @@ html, body, #app {
 
 .live-dot.live .dot {
   background: #34d399;
-  box-shadow: 0 0 0 3px rgba(52,211,153,0.2);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
 }
 
-.live-dot.live .live-text { color: #34d399; }
+.live-dot.live .live-text {
+  color: #34d399;
+}
 
 .app-content {
   flex: 1;

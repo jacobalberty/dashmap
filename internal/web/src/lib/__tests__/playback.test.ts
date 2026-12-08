@@ -53,7 +53,10 @@ describe('backendTelemetry — single point', () => {
 })
 
 describe('backendTelemetry — interpolation', () => {
-  const pts = [pt(0, { lat: 37.0, speed_mps: 0, heading_deg: 0 }), pt(10, { lat: 37.1, speed_mps: 20, heading_deg: 0 })]
+  const pts = [
+    pt(0, { lat: 37.0, speed_mps: 0, heading_deg: 0 }),
+    pt(10, { lat: 37.1, speed_mps: 20, heading_deg: 0 }),
+  ]
   const src = backendTelemetry(BASE_TS, pts)
 
   it('clamps before first point', () => {
@@ -255,7 +258,7 @@ describe('extendTrack', () => {
   it('adds head + tail stubs for a moving car with gaps', () => {
     // first fix at t=5 (gap=5s head), last at t=25 (gap=5s tail), duration=30
     const raw = [
-      pt(5,  { lat: 37.0, lon: -122.0, speed_mps: 20, heading_deg: 0 }),
+      pt(5, { lat: 37.0, lon: -122.0, speed_mps: 20, heading_deg: 0 }),
       pt(25, { lat: 37.1, lon: -122.0, speed_mps: 20, heading_deg: 0 }),
     ]
     const r = extendTrack(raw, BASE_TS, 30)
@@ -294,7 +297,9 @@ describe('extendTrack', () => {
   })
 
   it('holds position when heading is null', () => {
-    const raw = [pt(5, { lat: 37.0, lon: -122.0, speed_mps: 20, heading_deg: null as unknown as number })]
+    const raw = [
+      pt(5, { lat: 37.0, lon: -122.0, speed_mps: 20, heading_deg: null as unknown as number }),
+    ]
     const r = extendTrack(raw, BASE_TS, 30)
     expect(r.points[0].lat).toBeCloseTo(37.0, 6)
     expect(r.headStub).toBeNull()
@@ -302,7 +307,7 @@ describe('extendTrack', () => {
 
   it('integration: at(0) and at(duration) return non-null after extending', () => {
     const raw = [
-      pt(5,  { lat: 37.0, lon: -122.0, speed_mps: 10, heading_deg: 0 }),
+      pt(5, { lat: 37.0, lon: -122.0, speed_mps: 10, heading_deg: 0 }),
       pt(25, { lat: 37.1, lon: -122.0, speed_mps: 10, heading_deg: 0 }),
     ]
     const { points } = extendTrack(raw, BASE_TS, 30)

@@ -26,7 +26,10 @@ export interface MapLifecycleOptions {
  * Style resolution is async; if the component unmounts meanwhile, no map is
  * created, so none is leaked on a detached element.
  */
-export function useMapLifecycle(container: Ref<HTMLElement | undefined>, opts: MapLifecycleOptions) {
+export function useMapLifecycle(
+  container: Ref<HTMLElement | undefined>,
+  opts: MapLifecycleOptions,
+) {
   const ready = ref(false)
   let map: maplibregl.Map | null = null
   let unmounted = false

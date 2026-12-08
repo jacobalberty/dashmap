@@ -31,7 +31,12 @@ function fullscreenAll() {
   containerRef.value?.requestFullscreen?.().catch(() => {})
 }
 
-defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = i } })
+defineExpose({
+  fullscreenAll,
+  focusIndex: (i: number) => {
+    focusedIndex.value = i
+  },
+})
 </script>
 
 <template>
@@ -111,10 +116,18 @@ defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = 
   display: grid;
   gap: 2px;
 }
-.grid-1 { grid-template-columns: 1fr; }
-.grid-2 { grid-template-columns: 1fr 1fr; }
-.grid-4 { grid-template-columns: 1fr 1fr; }
-.grid-6 { grid-template-columns: 1fr 1fr 1fr; }
+.grid-1 {
+  grid-template-columns: 1fr;
+}
+.grid-2 {
+  grid-template-columns: 1fr 1fr;
+}
+.grid-4 {
+  grid-template-columns: 1fr 1fr;
+}
+.grid-6 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
 
 .tile {
   position: relative;
@@ -122,7 +135,9 @@ defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = 
   cursor: pointer;
   overflow: hidden;
 }
-.tile:hover .cam-label { opacity: 1; }
+.tile:hover .cam-label {
+  opacity: 1;
+}
 
 .focused-tile {
   cursor: default;
@@ -136,13 +151,15 @@ defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = 
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  color: rgba(255,255,255,0.55);
+  color: rgba(255, 255, 255, 0.55);
   opacity: 0;
   transition: opacity 0.15s;
   z-index: 2;
   pointer-events: none;
 }
-.focused-tile .cam-label { opacity: 1; }
+.focused-tile .cam-label {
+  opacity: 1;
+}
 
 .cam-video {
   width: 100%;
@@ -175,7 +192,7 @@ defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = 
   bottom: 4px;
   left: 4px;
   font-size: 9px;
-  color: rgba(255,255,255,0.5);
+  color: rgba(255, 255, 255, 0.5);
   z-index: 2;
   pointer-events: none;
   text-transform: uppercase;
@@ -191,7 +208,7 @@ defineExpose({ fullscreenAll, focusIndex: (i: number) => { focusedIndex.value = 
 .thumb-active-indicator {
   width: 100%;
   height: 100%;
-  background: rgba(79,142,247,0.15);
+  background: rgba(79, 142, 247, 0.15);
   display: flex;
   align-items: center;
   justify-content: center;
