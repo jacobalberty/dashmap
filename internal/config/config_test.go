@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +156,28 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 	if c.LogFormat != "text" {
 		t.Errorf("LogFormat = %q, want text", c.LogFormat)
+	}
+}
+
+func TestLoadRejectsBadValues(t *testing.T) {
+	for _, tc := range []struct{ key, val, want string }{
+		{"AUTO_MIGRATE", "flase", "AUTO_MIGRATE"},
+		{"WATCH", "nope", "WATCH"},
+		{"DEFAULT_FPS", "0", "DEFAULT_FPS"},
+		{"SEI_SAMPLE_RATE", "0", "SEI_SAMPLE_RATE"},
+		{"INGEST_CONCURRENCY", "0", "INGEST_CONCURRENCY"},
+		{"TRACK_SIMPLIFY_M", "-1", "TRACK_SIMPLIFY_M"},
+		{"CLIPS_DEFAULT_LIMIT", "5000", "CLIPS_DEFAULT_LIMIT"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, tc.val)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("%s=%s: Load() succeeded", tc.key, tc.val)
+			}
+			if msg := err.Error(); !strings.Contains(msg, tc.want) || strings.Contains(msg, "%!") {
+				t.Errorf("%s=%s: error %q", tc.key, tc.val, msg)
+			}
+		})
 	}
 }

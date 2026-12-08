@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -49,20 +50,29 @@ func Load() (*Config, error) {
 		VideoRoot:      os.Getenv("VIDEO_ROOT"),
 		LogLevel:       getEnv("LOG_LEVEL", "info"),
 		LogFormat:      getEnv("LOG_FORMAT", "json"),
-		AutoMigrate:    getEnvBool("AUTO_MIGRATE", true),
 		CarKey:         getEnv("CAR_KEY", "default"),
 		CarDisplayName: os.Getenv("CAR_DISPLAY_NAME"),
 		BasemapPMTiles: os.Getenv("BASEMAP_PMTILES"),
 		ZipCompression: getEnv("ZIP_COMPRESSION", "store"),
 	}
 
+	var err error
+	if c.AutoMigrate, err = getEnvBool("AUTO_MIGRATE", true); err != nil {
+		return nil, err
+	}
+
 	fps, err := strconv.ParseFloat(getEnv("DEFAULT_FPS", "36"), 64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid DEFAULT_FPS: %w", err)
 	}
+	if !(fps > 0) { // also rejects NaN
+		return nil, fmt.Errorf("invalid DEFAULT_FPS %v: must be > 0", fps)
+	}
 	c.DefaultFPS = fps
 
-	c.Watch = getEnvBool("WATCH", true)
+	if c.Watch, err = getEnvBool("WATCH", true); err != nil {
+		return nil, err
+	}
 
 	// With watching on, a periodic full rescan is only a safety net, so it is off
 	// unless asked for; when polling it is the only way new footage is found.
@@ -92,13 +102,14 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid SEI_SAMPLE_RATE: %w", err)
 	}
+	if !(seiRate > 0) { // a rate of 0 would silently drop every track point
+		return nil, fmt.Errorf("invalid SEI_SAMPLE_RATE %v: must be > 0", seiRate)
+	}
 	c.SEISampleRate = seiRate
 
-	concurrency, err := strconv.Atoi(getEnv("INGEST_CONCURRENCY", strconv.Itoa(runtime.NumCPU())))
-	if err != nil || concurrency < 1 {
-		return nil, fmt.Errorf("invalid INGEST_CONCURRENCY: %w", err)
+	if c.IngestConcurrency, err = getEnvPositiveInt("INGEST_CONCURRENCY", runtime.NumCPU()); err != nil {
+		return nil, err
 	}
-	c.IngestConcurrency = concurrency
 
 	if c.ZipCompression != "store" && c.ZipCompression != "deflate" {
 		return nil, fmt.Errorf("invalid ZIP_COMPRESSION %q: want store or deflate", c.ZipCompression)
@@ -111,8 +122,11 @@ func Load() (*Config, error) {
 	c.TrackGap = trackGap
 
 	simplify, err := strconv.ParseFloat(getEnv("TRACK_SIMPLIFY_M", "5"), 64)
-	if err != nil || simplify < 0 {
+	if err != nil {
 		return nil, fmt.Errorf("invalid TRACK_SIMPLIFY_M: %w", err)
+	}
+	if !(simplify >= 0) {
+		return nil, fmt.Errorf("invalid TRACK_SIMPLIFY_M %v: must be >= 0", simplify)
 	}
 	c.TrackSimplifyM = simplify
 
@@ -136,6 +150,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.ClipsDefaultLimit > c.ClipsMaxLimit {
+		return nil, fmt.Errorf("CLIPS_DEFAULT_LIMIT (%d) must not exceed CLIPS_MAX_LIMIT (%d)",
+			c.ClipsDefaultLimit, c.ClipsMaxLimit)
+	}
 
 	return c, nil
 }
@@ -147,16 +165,18 @@ func getEnv(key, def string) string {
 	return def
 }
 
-func getEnvBool(key string, def bool) bool {
+// getEnvBool parses a boolean setting. A value that does not parse is an
+// error rather than the default: AUTO_MIGRATE=flase must not mean "migrate".
+func getEnvBool(key string, def bool) (bool, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return def
+		return def, nil
 	}
-	b, err := strconv.ParseBool(v)
+	b, err := strconv.ParseBool(strings.TrimSpace(v))
 	if err != nil {
-		return def
+		return false, fmt.Errorf("invalid %s %q: want true or false", key, v)
 	}
-	return b
+	return b, nil
 }
 
 func getEnvPositiveInt(key string, def int) (int, error) {
