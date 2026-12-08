@@ -197,3 +197,16 @@ func TestLoadPruneSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestRequire(t *testing.T) {
+	c := &Config{DatabaseURL: "postgres://x"}
+	if err := c.Require("DATABASE_URL"); err != nil {
+		t.Errorf("Require(DATABASE_URL) = %v", err)
+	}
+	if err := c.Require("DATABASE_URL", "VIDEO_ROOT"); err == nil || !strings.Contains(err.Error(), "VIDEO_ROOT") {
+		t.Errorf("Require(VIDEO_ROOT) = %v, want it named", err)
+	}
+	if err := c.Require("NOPE"); err == nil {
+		t.Error("Require of an unknown setting succeeded")
+	}
+}

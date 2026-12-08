@@ -210,3 +210,22 @@ func getEnvPositiveInt(key string, def int) (int, error) {
 	}
 	return n, nil
 }
+
+// Require returns an error naming the first of the given settings that is
+// empty. Which settings are required depends on the command being run.
+func (c *Config) Require(names ...string) error {
+	values := map[string]string{
+		"DATABASE_URL": c.DatabaseURL,
+		"VIDEO_ROOT":   c.VideoRoot,
+	}
+	for _, n := range names {
+		v, known := values[n]
+		if !known {
+			return fmt.Errorf("config: Require(%q): unknown setting", n)
+		}
+		if v == "" {
+			return fmt.Errorf("%s is required", n)
+		}
+	}
+	return nil
+}
