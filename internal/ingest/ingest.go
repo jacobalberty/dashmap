@@ -19,12 +19,18 @@ import (
 	"github.com/jacobalberty/dashmap/internal/sei"
 )
 
-// Run upserts the car, performs an initial full scan, and then rescans on every
-// cfg.ScanInterval tick until ctx is cancelled.
+// Run upserts the car, performs an initial full scan, and then keeps the
+// database in step with the footage tree until ctx is cancelled.
+//
+// With cfg.Watch (the default) it re-ingests only the folders that filesystem
+// events name, once they have been quiet for cfg.WatchDebounce, and does a full
+// rescan every cfg.ScanInterval if that is non-zero. Without it, or if the tree
+// cannot be watched, it does a full rescan on every cfg.ScanInterval tick.
 func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 	slog.Info("ingest worker started",
 		"video_root", cfg.VideoRoot,
-		"interval", cfg.ScanInterval,
+		"watch", cfg.Watch,
+		"scan_interval", cfg.ScanInterval,
 		"concurrency", cfg.IngestConcurrency,
 	)
 
@@ -35,20 +41,30 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 		return
 	}
 
-	scan := func() {
-		slog.Info("ingest: scan started")
+	go heartbeat(ctx, pool, carID)
+
+	scan := func(d *dirtySet) {
+		scope := d.scope()
+		slog.Info("ingest: scan started", "scope", scope)
 		if err := markScanStarted(ctx, pool, carID); err != nil {
 			slog.Warn("ingest: mark scan started failed", "err", err)
 		}
-		n, err := runScan(ctx, cfg, pool, carID)
+		var n scanCounts
+		var err error
+		if d.full {
+			n, err = runScan(ctx, cfg, pool, carID)
+		} else {
+			n, err = runDirtyScan(ctx, cfg, pool, carID, d)
+		}
 		if err != nil {
-			slog.Error("ingest: scan error", "err", err)
+			slog.Error("ingest: scan error", "scope", scope, "err", err)
 			return
 		}
 		if err := markScanCompleted(ctx, pool, carID, n); err != nil {
 			slog.Warn("ingest: mark scan completed failed", "err", err)
 		}
 		slog.Info("ingest: scan complete",
+			"scope", scope,
 			"clips_processed", n.processed,
 			"clips_skipped", n.skipped,
 			"clips_errored", n.errored,
@@ -56,9 +72,29 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 		)
 	}
 
-	scan() // initial
+	if cfg.Watch {
+		// Start watching before the initial scan so footage that lands while it
+		// runs is picked up afterwards rather than missed.
+		tw, err := newTreeWatcher(cfg.VideoRoot)
+		if err == nil {
+			defer func() { _ = tw.close() }()
+			scan(fullScan())
+			watchLoop(ctx, cfg, tw, scan)
+			slog.Info("ingest worker stopped")
+			return
+		}
+		slog.Warn("ingest: cannot watch footage tree, falling back to polling "+
+			"(if this is ENOSPC, raise fs.inotify.max_user_watches)",
+			"err", err)
+	}
 
-	ticker := time.NewTicker(cfg.ScanInterval)
+	interval := cfg.ScanInterval
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	scan(fullScan()) // initial
+
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -67,7 +103,24 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 			return
 		case t := <-ticker.C:
 			slog.Info("ingest: rescan tick", "at", t.Format(time.RFC3339))
-			scan()
+			scan(fullScan())
+		}
+	}
+}
+
+// heartbeat records every config.WorkerHeartbeat that the worker is alive, so
+// the UI can tell a quiet worker from a dead one without a scan having run.
+func heartbeat(ctx context.Context, pool *pgxpool.Pool, carID int64) {
+	t := time.NewTicker(config.WorkerHeartbeat)
+	defer t.Stop()
+	for {
+		if err := touchIngestState(ctx, pool, carID); err != nil && ctx.Err() == nil {
+			slog.Warn("ingest: heartbeat failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -79,13 +132,20 @@ type scanCounts struct {
 	trackPoints int64
 }
 
+// runScan walks the whole footage tree and ingests everything in it.
 func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64) (scanCounts, error) {
 	root := detectRoot(cfg.VideoRoot)
 	events, recentAbs, err := walkFolders(root, cfg.VideoRoot)
 	if err != nil {
 		return scanCounts{}, err
 	}
+	return ingestFolders(ctx, cfg, pool, carID, events, recentAbs, nil)
+}
 
+// ingestFolders ingests the given event folders and, when recentAbs is set, the
+// RecentClips clips that recentFilter accepts (all of them if it is nil).
+func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64,
+	events []eventFolder, recentAbs string, recentFilter func(clip) bool) (scanCounts, error) {
 	var counts scanCounts
 	allCameras := map[string]bool{}
 	var camMu sync.Mutex
@@ -123,10 +183,15 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		if err2 != nil {
 			slog.Warn("ingest: RecentClips read error", "err", err2)
 		} else {
+			camMu.Lock() // event-folder goroutines may already be adding cameras
 			for c := range cams {
 				allCameras[c] = true
 			}
+			camMu.Unlock()
 			for _, cl := range groupClips(segs) {
+				if recentFilter != nil && !recentFilter(cl) {
+					continue
+				}
 				g.Go(func() error {
 					tp, proc, err3 := processClip(gctx, cfg, pool, carID, KindRecent, nil, cl)
 					if err3 != nil {

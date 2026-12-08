@@ -46,6 +46,19 @@ func markScanStarted(ctx context.Context, pool *pgxpool.Pool, carID int64) error
 	return err
 }
 
+// touchIngestState records that the worker is alive; the API derives liveness
+// from updated_at.
+func touchIngestState(ctx context.Context, pool *pgxpool.Pool, carID int64) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO ingest_state (car_id, updated_at)
+		VALUES ($1, now())
+		ON CONFLICT (car_id) DO UPDATE
+		  SET updated_at = now()`,
+		carID,
+	)
+	return err
+}
+
 // markScanCompleted records the completion of an ingest scan and its counts.
 func markScanCompleted(ctx context.Context, pool *pgxpool.Pool, carID int64, c scanCounts) error {
 	_, err := pool.Exec(ctx, `

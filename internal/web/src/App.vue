@@ -42,7 +42,7 @@ function onCarChange(e: Event) {
         </div>
         <div v-else-if="carLabel" class="car-label">{{ carLabel }}</div>
 
-        <div class="live-dot" :class="{ live: store.isLive }" :title="store.isLive ? 'Live — recent ingest' : 'No recent ingest'">
+        <div class="live-dot" :class="{ live: store.isLive }" :title="store.isLive ? 'Live — ingest worker running' : 'Ingest worker not running'">
           <span class="dot" />
           <span class="live-text">{{ store.isLive ? 'Live' : 'Stale' }}</span>
         </div>

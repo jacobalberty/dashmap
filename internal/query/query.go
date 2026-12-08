@@ -492,10 +492,11 @@ func (s *Store) EventThumbRelPath(ctx context.Context, eventID int64) (string, e
 	return *rel, nil
 }
 
-// Status returns per-car counts and the worker scan-state. liveWindow is the
-// staleness threshold for the live flag (typically 2× ScanInterval).
+// Status returns per-car counts and the worker scan-state. The car is live while
+// the worker's last heartbeat (ingest_state.updated_at) is within liveWindow.
 func (s *Store) Status(ctx context.Context, carID int64, key string, liveWindow time.Duration) (*Status, error) {
 	st := &Status{DBReachable: true, Car: CarStatus{CarID: carID, Key: key}}
+	var heartbeat *time.Time
 	err := s.pool.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM cars),
 		       (SELECT count(*) FROM events WHERE car_id = $1),
@@ -510,16 +511,18 @@ func (s *Store) Status(ctx context.Context, carID int64, key string, liveWindow 
 
 	err = s.pool.QueryRow(ctx, `
 		SELECT last_scan_started_at, last_scan_completed_at,
-		       clips_processed, clips_skipped, clips_errored, track_points_written
+		       clips_processed, clips_skipped, clips_errored, track_points_written,
+		       updated_at
 		FROM ingest_state WHERE car_id = $1`,
 		carID,
 	).Scan(&st.Car.LastScanStartedAt, &st.Car.LastScanCompletedAt,
-		&st.Car.LastScan.Processed, &st.Car.LastScan.Skipped, &st.Car.LastScan.Errored, &st.Car.LastScan.TrackPoints)
+		&st.Car.LastScan.Processed, &st.Car.LastScan.Skipped, &st.Car.LastScan.Errored, &st.Car.LastScan.TrackPoints,
+		&heartbeat)
 	if err != nil && err != pgx.ErrNoRows {
 		return nil, err
 	}
-	if st.Car.LastScanCompletedAt != nil {
-		st.Car.Live = time.Since(*st.Car.LastScanCompletedAt) < liveWindow
+	if heartbeat != nil {
+		st.Car.Live = time.Since(*heartbeat) < liveWindow
 	}
 	return st, nil
 }

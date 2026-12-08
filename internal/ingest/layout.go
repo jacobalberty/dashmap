@@ -21,6 +21,14 @@ type eventFolder struct {
 	relPath string // relative to videoRoot
 }
 
+func newEventFolder(kind ClipKind, absPath, videoRoot string) eventFolder {
+	rel, err := filepath.Rel(videoRoot, absPath)
+	if err != nil {
+		rel = absPath
+	}
+	return eventFolder{kind: kind, absPath: absPath, relPath: filepath.ToSlash(rel)}
+}
+
 // detectRoot returns whichever of videoRoot or videoRoot/TeslaCam contains at
 // least one of RecentClips, SavedClips, or SentryClips.  Returns videoRoot
 // itself when neither check succeeds (walk will just find no subdirs).
@@ -69,15 +77,7 @@ func walkFolders(root, videoRoot string) ([]eventFolder, string, error) {
 			if err != nil || !fi.IsDir() {
 				continue
 			}
-			rel, err := filepath.Rel(videoRoot, abs)
-			if err != nil {
-				rel = abs
-			}
-			events = append(events, eventFolder{
-				kind:    pair.kind,
-				absPath: abs,
-				relPath: filepath.ToSlash(rel),
-			})
+			events = append(events, newEventFolder(pair.kind, abs, videoRoot))
 		}
 	}
 	return events, recentAbs, nil
