@@ -105,7 +105,12 @@ func readSegments(dirAbs, videoRoot string) ([]segment, map[string]bool, error) 
 		if err != nil {
 			rel = abs
 		}
+		// DirEntry.Info is an lstat: for a symlinked file it describes the
+		// link, so a change to the target would never be noticed.
 		fi, err := e.Info()
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			fi, err = os.Stat(abs)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("stat %s: %w", e.Name(), err)
 		}

@@ -358,3 +358,23 @@ func TestParseEventJSON_DropsNonFiniteCoords(t *testing.T) {
 		t.Errorf("out-of-range coords kept: %v/%v", ev.EstLat, ev.EstLon)
 	}
 }
+
+// A symlinked segment must be recorded with its target's size and mtime, or
+// a change to the target is never noticed.
+func TestReadSegments_SymlinkUsesTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "real.mp4")
+	if err := os.WriteFile(target, make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "2026-01-03_09-00-00-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	segs, _, err := readSegments(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 1 || segs[0].size != 1234 {
+		t.Fatalf("segments = %+v, want one with the target's size 1234", segs)
+	}
+}
