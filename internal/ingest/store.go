@@ -296,10 +296,12 @@ func updateClipDerived(ctx context.Context, tx pgx.Tx, clipID int64, lat, lon *f
 	return err
 }
 
-// replaceTrackPoints deletes all track_points for a segment and batch-inserts
-// the new ones using pgx CopyFrom.
+// replaceTrackPoints replaces a clip's track with rows (from segment segID)
+// using pgx CopyFrom. A clip's track comes from one representative file, but
+// which file that is can change (the back camera can land before the front
+// one), so every point of the clip is deleted, not just segID's.
 func replaceTrackPoints(ctx context.Context, tx pgx.Tx, carID, clipID, segID int64, rows []trackPointRow) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM track_points WHERE segment_id = $1`, segID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM track_points WHERE clip_id = $1`, clipID); err != nil {
 		return err
 	}
 	if len(rows) == 0 {

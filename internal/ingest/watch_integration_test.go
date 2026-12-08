@@ -371,3 +371,37 @@ func TestScan_NewCameraDoesNotReextract(t *testing.T) {
 		t.Errorf("third scan: counts %+v, err %v; want the clip skipped", n, err)
 	}
 }
+
+// TestScan_FrontAfterBackReplacesTrack lands a clip's back camera first (the
+// order rsync copies them in), scans, then lands the front camera. The front
+// file becomes the representative and its track must replace the back file's,
+// not be added alongside it.
+func TestScan_FrontAfterBackReplacesTrack(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root := t.TempDir()
+	recent := filepath.Join(root, "RecentClips")
+	mkdir(t, recent)
+	if err := os.WriteFile(filepath.Join(recent, "2026-01-03_09-00-00-back.mp4"), buildSEIMP4(t, 72, 30.4, -91.1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.trackPoints != 2 {
+		t.Fatalf("first scan: counts %+v, err %v; want the back file extracted", n, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(recent, "2026-01-03_09-00-00-front.mp4"), buildSEIMP4(t, 108, 30.5, -91.2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.trackPoints != 3 {
+		t.Fatalf("second scan: counts %+v, err %v; want the front file extracted", n, err)
+	}
+	var points int
+	var lat float64
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(lat) FROM track_points WHERE car_id = $1`, carID).
+		Scan(&points, &lat); err != nil {
+		t.Fatal(err)
+	}
+	if points != 3 || lat != 30.5 {
+		t.Errorf("track = %d points (max lat %v), want only the front file's 3", points, lat)
+	}
+}
