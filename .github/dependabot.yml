@@ -38,3 +38,10 @@ updates:
     groups:
       docker-minor-patch:
         update-types: [minor, patch]
+  # Images in compose.yaml (postgres for dev and CI-like tests).
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      compose-minor-patch:
+        update-types: [minor, patch]

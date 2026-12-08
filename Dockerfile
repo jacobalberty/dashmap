@@ -1,15 +1,19 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: build the Vue SPA (platform-independent output, so always run natively)
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS frontend
+# Base images are pinned by digest (Dependabot keeps them current), so a
+# rebuilt tag can't change what an existing commit builds.
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS frontend
 WORKDIR /build
 COPY internal/web/package*.json ./
-RUN npm ci
+# No dependency needs an install script; skipping them keeps package code from
+# running at install time.
+RUN npm ci --ignore-scripts
 COPY internal/web/ ./
 RUN npm run build
 
 # Stage 2: cross-compile the Go binary with the embedded SPA
-FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS backend
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:ca6998586c00a2d9337f4ba25f3548ca39a5973b3f15e3d8353ed46fbb330fa2 AS backend
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
@@ -24,7 +28,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -o /dashmap ./cmd/dashmap
 
 # Stage 3: minimal distroless runtime (non-root)
-FROM gcr.io/distroless/static-debian13:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 LABEL org.opencontainers.image.title="dashmap" \
       org.opencontainers.image.description="Browse Tesla dashcam footage on a map and calendar" \
       org.opencontainers.image.source="https://github.com/jacobalberty/dashmap"

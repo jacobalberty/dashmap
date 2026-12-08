@@ -4,3 +4,8 @@ internal/web/dist/
 .env
 coverage.out
 *.test
+# Not needed to build the image
+.github/
+*.md
+compose*.yaml
+footage/
