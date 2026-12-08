@@ -40,16 +40,17 @@ func Extract(r io.ReadSeeker, fallbackFPS float64) (*Result, error) {
 	}
 
 	var samples []*pb.SeiMetadata
-	if err := iterNALs(r, start, end, func(nal []byte) {
+	if err := iterNALs(r, start, end, func(nal []byte) bool {
 		payload := extractProtoPayload(nal)
 		if payload == nil {
-			return
+			return true
 		}
 		var m pb.SeiMetadata
 		if err := proto.Unmarshal(payload, &m); err != nil {
-			return
+			return true
 		}
 		samples = append(samples, &m)
+		return true
 	}); err != nil {
 		return nil, err
 	}
@@ -63,8 +64,9 @@ func Extract(r io.ReadSeeker, fallbackFPS float64) (*Result, error) {
 }
 
 // Probe returns true if the file contains at least one SEI user-data-unregistered
-// NAL with a valid protobuf payload.  It returns early on the first match, so
-// it is cheap to call on non-representative camera files.
+// NAL with a valid protobuf payload.  It stops at the first match (Tesla puts
+// one on every frame, starting with the first), so it is cheap to call on
+// non-representative camera files.
 func Probe(r io.ReadSeeker) (bool, error) {
 	start, end, err := findMdat(r)
 	if err != nil {
@@ -72,18 +74,14 @@ func Probe(r io.ReadSeeker) (bool, error) {
 	}
 
 	found := false
-	if err := iterNALs(r, start, end, func(nal []byte) {
-		if found {
-			return
-		}
+	if err := iterNALs(r, start, end, func(nal []byte) bool {
 		payload := extractProtoPayload(nal)
 		if payload == nil {
-			return
+			return true
 		}
 		var m pb.SeiMetadata
-		if proto.Unmarshal(payload, &m) == nil {
-			found = true
-		}
+		found = proto.Unmarshal(payload, &m) == nil
+		return !found
 	}); err != nil && !found {
 		return false, err
 	}
@@ -147,10 +145,11 @@ func findMdat(r io.ReadSeeker) (start, end int64, err error) {
 
 // iterNALs walks the length-prefixed NALs in the mdat payload [start, end) and
 // calls fn for each NAL that is type 6 (SEI) subtype 5
-// (user-data-unregistered). A NAL whose length runs past end stops the walk:
+// (user-data-unregistered), until fn returns false. A NAL whose length runs
+// past end stops the walk:
 // the file is truncated or the length is garbage, and either way nothing after
 // it can be trusted.
-func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte)) error {
+func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte) bool) error {
 	if _, err := r.Seek(start, io.SeekStart); err != nil {
 		return err
 	}
@@ -194,7 +193,9 @@ func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte)) error {
 			break
 		}
 		pos = next
-		fn(nal)
+		if !fn(nal) {
+			break
+		}
 	}
 	return nil
 }

@@ -96,3 +96,31 @@ func TestFindBox_ChildOverrunsParent(t *testing.T) {
 		t.Fatal("expected an error for a child box overrunning its parent")
 	}
 }
+
+// countingReader counts bytes read, to show Probe stops early.
+type countingReader struct {
+	*bytes.Reader
+	read int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read += n
+	return n, err
+}
+
+func TestProbe_StopsAtFirstSEI(t *testing.T) {
+	nal := buildSEINAL(&pb.SeiMetadata{LatitudeDeg: 1, LongitudeDeg: 2})
+	var mdat []byte
+	for range 1000 {
+		mdat = append(mdat, nal...)
+	}
+	r := &countingReader{Reader: bytes.NewReader(buildMP4(mdat))}
+	found, err := Probe(r)
+	if err != nil || !found {
+		t.Fatalf("Probe = %v, %v", found, err)
+	}
+	if r.read > 4*len(nal)+64 {
+		t.Errorf("Probe read %d bytes of %d; want it to stop after the first SEI NAL", r.read, len(mdat))
+	}
+}
