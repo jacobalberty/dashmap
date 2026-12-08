@@ -374,3 +374,100 @@ func TestRetryQueue(t *testing.T) {
 	want("backoff resets once the queue drains",
 		time.Minute, 2*time.Minute, 4*time.Minute, 4*time.Minute, time.Minute)
 }
+
+// unreadableEventFolder creates an event folder behind a directory with no
+// permissions and returns a symlink path in videoRoot/SavedClips that points to
+// it, so stat'ing the link fails with EACCES rather than ENOENT.
+func unreadableEventFolder(t *testing.T, videoRoot string) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	locked := filepath.Join(t.TempDir(), "locked")
+	target := filepath.Join(locked, "2026-01-02_12-00-00")
+	mkdir(t, target)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	mkdir(t, filepath.Join(videoRoot, "SavedClips"))
+	link := filepath.Join(videoRoot, "SavedClips", "2026-01-02_12-00-00")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+func TestStatDir(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "file"))
+	for _, c := range []struct {
+		path string
+		want bool
+	}{
+		{root, true},
+		{filepath.Join(root, "file"), false},
+		{filepath.Join(root, "missing"), false},
+	} {
+		if got, err := statDir(c.path); got != c.want || err != nil {
+			t.Errorf("statDir(%s) = %v, %v; want %v, nil", c.path, got, err, c.want)
+		}
+	}
+	if _, err := statDir(unreadableEventFolder(t, root)); err == nil {
+		t.Error("statDir on an unreadable path: error = nil, want it reported")
+	}
+}
+
+func TestWalkFolders_ListsUnreadable(t *testing.T) {
+	root := t.TempDir()
+	link := unreadableEventFolder(t, root)
+	ok := filepath.Join(root, "SavedClips", "2026-01-03_12-00-00")
+	mkdir(t, ok)
+
+	f, err := walkFolders(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.events) != 1 || f.events[0].absPath != ok {
+		t.Errorf("events = %+v, want just %s", f.events, ok)
+	}
+	if len(f.unreadable) != 1 || f.unreadable[0].absPath != link || f.unreadable[0].kind != KindSaved {
+		t.Errorf("unreadable = %+v, want %s", f.unreadable, link)
+	}
+}
+
+func TestWatch_UnreadableFolderAtStartIsAnError(t *testing.T) {
+	root := t.TempDir()
+	unreadableEventFolder(t, root)
+	if tw, err := newTreeWatcher(root); err == nil {
+		_ = tw.close()
+		t.Fatal("newTreeWatcher error = nil, want one: a folder it cannot watch means incomplete coverage")
+	}
+}
+
+func TestWatch_UnreadableNewFolderIsLostCoverage(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips"))
+	tw := newTestWatcher(t, root)
+	link := unreadableEventFolder(t, root)
+
+	d := newDirtySet()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-tw.w.Events:
+			if ev.Name != link {
+				continue
+			}
+			if _, err := tw.classify(ev, d); err == nil {
+				t.Fatal("classify error = nil, want the failed watch reported")
+			}
+			if _, ok := d.events[link]; !ok {
+				t.Errorf("events = %v, want %s queued", d.events, link)
+			}
+			return
+		case <-deadline:
+			t.Fatal("no event for the new folder")
+		}
+	}
+}

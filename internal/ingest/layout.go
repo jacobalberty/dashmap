@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -45,15 +46,43 @@ func detectRoot(videoRoot string) string {
 	return videoRoot
 }
 
+// statDir reports whether p is a directory. A path that does not exist is not
+// an error; any other failure to stat it is, because then nobody can tell
+// whether footage is there.
+func statDir(p string) (bool, error) {
+	fi, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fi.IsDir(), nil
+}
+
+// folders is what walkFolders found under the layout root.
+type folders struct {
+	events    []eventFolder
+	recentAbs string // the RecentClips directory, "" if absent
+	// unreadable are SavedClips/SentryClips entries that could not be checked
+	// (permission or I/O errors). They may be event folders, so callers retry
+	// or watch them rather than skip them.
+	unreadable []eventFolder
+}
+
 // walkFolders yields all event folders and the RecentClips directory (if
-// present) under root.  Missing subdirectories are silently skipped.
-func walkFolders(root, videoRoot string) ([]eventFolder, string, error) {
-	var events []eventFolder
-	var recentAbs string
+// present) under root. Missing subdirectories are skipped; ones that cannot be
+// read are an error, or for single event folders, listed as unreadable.
+func walkFolders(root, videoRoot string) (folders, error) {
+	var f folders
 
 	recent := filepath.Join(root, "RecentClips")
-	if fi, err := os.Stat(recent); err == nil && fi.IsDir() {
-		recentAbs = recent
+	ok, err := statDir(recent)
+	if err != nil {
+		return folders{}, err
+	}
+	if ok {
+		f.recentAbs = recent
 	}
 
 	for _, pair := range []struct {
@@ -68,17 +97,20 @@ func walkFolders(root, videoRoot string) ([]eventFolder, string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, "", err
+			return folders{}, err
 		}
 		for _, e := range entries {
 			abs := filepath.Join(pair.dir, e.Name())
-			// Use os.Stat (follows symlinks) so that symlinked dirs are included.
-			fi, err := os.Stat(abs)
-			if err != nil || !fi.IsDir() {
+			// statDir follows symlinks, so symlinked dirs are included.
+			ok, err := statDir(abs)
+			if err != nil {
+				f.unreadable = append(f.unreadable, newEventFolder(pair.kind, abs, videoRoot))
 				continue
 			}
-			events = append(events, newEventFolder(pair.kind, abs, videoRoot))
+			if ok {
+				f.events = append(f.events, newEventFolder(pair.kind, abs, videoRoot))
+			}
 		}
 	}
-	return events, recentAbs, nil
+	return f, nil
 }

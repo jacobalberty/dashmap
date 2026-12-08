@@ -87,7 +87,9 @@ func (d *dirtySet) scope() string {
 func runDirtyScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, d *dirtySet) (scanCounts, *dirtySet, error) {
 	events := make([]eventFolder, 0, len(d.events))
 	for _, ef := range d.events {
-		if isDir(ef.absPath) { // it may have been removed again since the event
+		// Drop folders removed again since the event. One that cannot be
+		// checked is kept: ingesting it fails and so queues a retry.
+		if ok, err := statDir(ef.absPath); ok || err != nil {
 			events = append(events, ef)
 		}
 	}
@@ -140,7 +142,11 @@ func (tw *treeWatcher) watchAll() error {
 	}
 	n := 1
 	addIfDir := func(p string) error {
-		if !isDir(p) {
+		ok, err := statDir(p)
+		if err != nil {
+			return fmt.Errorf("check %s: %w", p, err)
+		}
+		if !ok {
 			return nil
 		}
 		n++
@@ -155,11 +161,13 @@ func (tw *treeWatcher) watchAll() error {
 			return err
 		}
 	}
-	events, _, err := walkFolders(tw.root, tw.videoRoot)
+	f, err := walkFolders(tw.root, tw.videoRoot)
 	if err != nil {
 		return err
 	}
-	for _, ef := range events {
+	// Entries that could not be checked may be event folders, so try to watch
+	// them too: if that fails as well, coverage is incomplete.
+	for _, ef := range append(f.events, f.unreadable...) {
 		n++
 		if err := tw.add(ef.absPath); err != nil {
 			return err
@@ -234,12 +242,15 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 	folder := filepath.Join(tw.root, parts[0], parts[1])
 	d.events[folder] = newEventFolder(kind, folder, tw.videoRoot)
 	if len(parts) == 2 {
-		if !ev.Has(fsnotify.Create) || !isDir(folder) {
+		ok, err := statDir(folder)
+		if !ev.Has(fsnotify.Create) || (!ok && err == nil) {
 			delete(d.events, folder)
 			return false, nil
 		}
 		// A new event folder: watch it for the files still to come. Any that
 		// landed before the watch was added are found by scanning the folder.
+		// One that cannot be checked yet is treated as a folder too: if the
+		// watch fails, coverage is lost; if not, its scan fails and is retried.
 		return true, tw.add(folder)
 	}
 	return true, nil
@@ -436,9 +447,4 @@ func (q *retryQueue) schedule(d time.Duration) {
 	q.backoff = d
 	q.due = q.after(d)
 	slog.Warn("ingest: will retry failed work", "scope", q.work.scope(), "in", d)
-}
-
-func isDir(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && fi.IsDir()
 }

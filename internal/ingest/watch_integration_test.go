@@ -200,3 +200,38 @@ func TestWatch_PartialScanNeverLowersHW(t *testing.T) {
 		t.Errorf("full-scan update: hw_generation = %q, want hw3", got)
 	}
 }
+
+// TestWatch_UnreadableFoldersAreRetried checks that event folders which cannot
+// be checked come back as failed work instead of being silently skipped.
+func TestWatch_UnreadableFoldersAreRetried(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root := t.TempDir()
+	link := unreadableEventFolder(t, root)
+	cfg := &config.Config{
+		CarKey: "test-car-" + t.Name(), VideoRoot: root,
+		DefaultFPS: 36, SEISampleRate: 1.0, IngestConcurrency: 2,
+	}
+	cleanupCar(t, ctx, pool, cfg.CarKey)
+	carID, err := upsertCar(ctx, pool, cfg.CarKey, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, failed, err := runScan(ctx, cfg, pool, carID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := failed.events[link]; !ok {
+		t.Errorf("full scan failed = %+v, want %s queued for retry", failed, link)
+	}
+
+	d := newDirtySet()
+	d.events[link] = newEventFolder(KindSaved, link, root)
+	_, failed, err = runDirtyScan(ctx, cfg, pool, carID, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := failed.events[link]; !ok {
+		t.Errorf("incremental scan failed = %+v, want %s queued for retry", failed, link)
+	}
+}

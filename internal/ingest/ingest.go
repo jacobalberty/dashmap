@@ -144,13 +144,20 @@ type scanCounts struct {
 // holds the folders and clips that could not be ingested.
 func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64) (scanCounts, *dirtySet, error) {
 	root := detectRoot(cfg.VideoRoot)
-	events, recentAbs, err := walkFolders(root, cfg.VideoRoot)
+	f, err := walkFolders(root, cfg.VideoRoot)
 	if err != nil {
 		return scanCounts{}, fullScan(), err
 	}
-	return ingestFolders(ctx, cfg, pool, carID, scanTarget{
-		events: events, recentAbs: recentAbs, wholeTree: true,
+	n, failed, err := ingestFolders(ctx, cfg, pool, carID, scanTarget{
+		events: f.events, recentAbs: f.recentAbs,
+		// Folders it could not even check leave the camera set incomplete.
+		wholeTree: len(f.unreadable) == 0,
 	})
+	for _, ef := range f.unreadable {
+		slog.Warn("ingest: cannot read event folder, will retry", "folder", ef.relPath)
+		failed.events[ef.absPath] = ef
+	}
+	return n, failed, err
 }
 
 // scanTarget is what one scan ingests.
