@@ -110,3 +110,29 @@ func TestResolverZipMissingFile(t *testing.T) {
 		t.Error("started = true, want false (failed before writing)")
 	}
 }
+
+// failAfter is a ResponseWriter whose body writes fail once n bytes are in,
+// like a client that disconnects mid-download.
+type failAfter struct {
+	*httptest.ResponseRecorder
+	n int
+}
+
+func (f *failAfter) Write(b []byte) (int, error) {
+	if f.Body.Len()+len(b) > f.n {
+		return 0, io.ErrClosedPipe
+	}
+	return f.ResponseRecorder.Write(b)
+}
+
+// Writing the central directory is the last write of a zip; its failure must
+// be reported, not swallowed.
+func TestResolverZipReportsFinalWriteError(t *testing.T) {
+	res, rel := newTestResolver(t)
+	// Room for the local header and data, not the central directory.
+	w := &failAfter{ResponseRecorder: httptest.NewRecorder(), n: 60}
+	started, err := res.ZipClip(w, "clip.zip", []ZipEntry{{RelPath: rel, Name: "front.mp4"}}, zip.Store)
+	if !started || err == nil {
+		t.Fatalf("started=%v err=%v; want the failed final write reported", started, err)
+	}
+}
