@@ -31,7 +31,7 @@ func NewServer(addr string, deps Deps) *Server {
 	s := &Server{deps: deps}
 	s.srv = &http.Server{
 		Addr:              addr,
-		Handler:           chain(s.routes(), withRecovery, withLogging),
+		Handler:           chain(s.routes(), withRecovery, withLogging, withSecurityHeaders),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		// WriteTimeout intentionally unset: range-streaming needs unbounded writes.
