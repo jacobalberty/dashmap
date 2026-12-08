@@ -199,6 +199,12 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		}
 	}
 
+	// Walking a large tree takes a while; don't start writing if the worker
+	// is shutting down.
+	if err := ctx.Err(); err != nil {
+		return counts, err
+	}
+
 	// Send only event rows that differ from what was last sent.
 	var send []eventRow
 	sent := map[string]uint64{}
@@ -208,7 +214,7 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 			sent[r.folder.relPath] = fp
 		}
 	}
-	if err := upsertEvents(ctx, pool, carID, send, st.eventIDs); err != nil {
+	if err := upsertEvents(ctx, pool, carID, send, st.eventIDs); err != nil && ctx.Err() == nil {
 		// The batch fails as a whole, so retry row by row: one bad row must not
 		// stop the clips of every other event from being ingested. Clips whose
 		// event row is missing are counted as errors below.
@@ -260,8 +266,14 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(cfg.IngestConcurrency)
 	for _, w := range todo {
+		if gctx.Err() != nil {
+			break // shutting down: don't start the rest only to fail them
+		}
 		g.Go(func() error {
 			written, tp, err := processClip(gctx, cfg, pool, carID, w.job.kind, w.eventID, w.job.cl, w.prev)
+			if err != nil && gctx.Err() != nil {
+				return nil // cancelled mid-clip; not a clip error
+			}
 			if err != nil {
 				if errors.As(err, new(dbError)) {
 					dbFailed.Store(true)
@@ -279,6 +291,9 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		})
 	}
 	if err := g.Wait(); err != nil {
+		return counts, err
+	}
+	if err := ctx.Err(); err != nil {
 		return counts, err
 	}
 

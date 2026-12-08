@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -409,5 +410,23 @@ func TestScan_FrontAfterBackReplacesTrack(t *testing.T) {
 	}
 	if points != 3 || lat != 30.5 {
 		t.Errorf("track = %d points (max lat %v), want only the front file's 3", points, lat)
+	}
+}
+
+// TestScan_CancelledScanStopsQuietly checks that a scan whose context is
+// already cancelled starts no clip work and reports the cancellation rather
+// than a clip error per queued clip.
+func TestScan_CancelledScanStopsQuietly(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root, _, _, _, _, _ := buildVideoRoot(t)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if err := st.load(ctx, pool, carID); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	n, err := runScan(cctx, cfg, pool, carID, st)
+	if !errors.Is(err, context.Canceled) || n.processed != 0 || n.errored != 0 {
+		t.Errorf("counts %+v, err %v; want no work, no clip errors, context.Canceled", n, err)
 	}
 }
