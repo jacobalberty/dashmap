@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,5 +55,32 @@ func TestRecovery(t *testing.T) {
 	}()
 	if body := rec.Body.String(); body != "partial video bytes" {
 		t.Errorf("mid-stream body = %q, want only the streamed bytes", body)
+	}
+}
+
+type readFromRecorder struct {
+	*httptest.ResponseRecorder
+	readFromCalled bool
+}
+
+func (r *readFromRecorder) ReadFrom(src io.Reader) (int64, error) {
+	r.readFromCalled = true
+	return io.Copy(r.ResponseRecorder, src)
+}
+
+// Wrapping the writer for logging must not hide ReadFrom (sendfile for media)
+// or the underlying writer from http.ResponseController.
+func TestStatusRecorderPassesThrough(t *testing.T) {
+	inner := &readFromRecorder{ResponseRecorder: httptest.NewRecorder()}
+	rec := &statusRecorder{ResponseWriter: inner, status: http.StatusOK}
+	// A LimitReader, as http.ServeContent passes: no WriteTo, so ReadFrom is used.
+	if n, err := io.Copy(rec, io.LimitReader(strings.NewReader("video bytes"), 11)); err != nil || n != 11 {
+		t.Fatalf("copy = %d, %v", n, err)
+	}
+	if !inner.readFromCalled || rec.bytes != 11 || !rec.HeaderWritten() {
+		t.Errorf("readFrom=%v bytes=%d written=%v", inner.readFromCalled, rec.bytes, rec.HeaderWritten())
+	}
+	if err := http.NewResponseController(rec).Flush(); err != nil {
+		t.Errorf("ResponseController.Flush through the recorder: %v", err)
 	}
 }

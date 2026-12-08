@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -9,10 +10,15 @@ import (
 	"time"
 )
 
+// statusRecorder records a response's status and size for the request log.
+// It forwards ReadFrom so http.ServeContent can still use sendfile for video,
+// and Unwrap so http.ResponseController reaches the real writer (deadlines,
+// flushing).
 type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	bytes       int64
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -25,8 +31,25 @@ func (r *statusRecorder) WriteHeader(code int) {
 
 func (r *statusRecorder) Write(b []byte) (int, error) {
 	r.wroteHeader = true
-	return r.ResponseWriter.Write(b)
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += int64(n)
+	return n, err
 }
+
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	r.wroteHeader = true
+	var n int64
+	var err error
+	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(src)
+	} else {
+		n, err = io.Copy(struct{ io.Writer }{r.ResponseWriter}, src)
+	}
+	r.bytes += n
+	return n, err
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // HeaderWritten reports whether the response has started, for withRecovery.
 func (r *statusRecorder) HeaderWritten() bool { return r.wroteHeader }
@@ -100,6 +123,7 @@ func withLogging(next http.Handler) http.Handler {
 			"method", r.Method,
 			"path", safePath,
 			"status", rec.status,
+			"bytes", rec.bytes,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
 	})
