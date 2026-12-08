@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, watch, ref } from 'vue'
+import { onUnmounted, watch, ref } from 'vue'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
-import { initPMTilesProtocol, resolveMapStyle, addArrowImage, addPinImage } from '@/lib/map'
+import { addArrowImage, addPinImage } from '@/lib/map'
+import { useMapLifecycle } from '@/composables/useMapLifecycle'
 import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, spiderGeoJSON, computeBounds } from '@/lib/geo'
 import type { ClipMarker } from '@/types'
 import { buildClipPopup } from '@/lib/clipPopup'
@@ -25,188 +26,182 @@ const MARKERS_SRC = 'markers'
 const SPIDER_SRC = 'spider'
 const SPIDER_LEGS_SRC = 'spider-legs'
 
-onMounted(async () => {
-  initPMTilesProtocol()
-  const style = await resolveMapStyle()
-
-  map = new maplibregl.Map({
-    container: container.value!,
-    style,
-    zoom: 4,
-    center: [-98, 39],
-    fadeDuration: 150,
-  })
-
-  map.addControl(new maplibregl.NavigationControl(), 'top-right')
-  map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right')
-
-  map.on('load', () => {
-    if (!map) return
-    addArrowImage(map)
-    addPinImage(map, 'pin-start', '#34d399')
-    addPinImage(map, 'pin-end', '#f87171')
-
-    // ── Track ────────────────────────────────────────────────────────────────
-    map.addSource(TRACK_SRC, { type: 'geojson', data: emptyFC() })
-    map.addSource(ENDPOINTS_SRC, { type: 'geojson', data: emptyFC() })
-
-    map.addLayer({
-      id: 'track-line',
-      type: 'line',
-      source: TRACK_SRC,
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#4f8ef7', 'line-width': 2.5, 'line-opacity': 0.85 },
-    })
-
-    map.addLayer({
-      id: 'track-arrows',
-      type: 'symbol',
-      source: TRACK_SRC,
-      layout: {
-        'symbol-placement': 'line',
-        'symbol-spacing': 60,
-        'icon-image': 'track-arrow',
-        'icon-size': 0.9,
-        'icon-rotation-alignment': 'map',
-        'icon-keep-upright': false,
-        'icon-allow-overlap': false,
-      },
-    })
-
-    map.addLayer({
-      id: 'track-endpoints',
-      type: 'symbol',
-      source: ENDPOINTS_SRC,
-      layout: {
-        'icon-image': ['match', ['get', 'role'], 'start', 'pin-start', 'pin-end'],
-        'icon-size': 1,
-        'icon-allow-overlap': true,
-      },
-    })
-
-    // ── Markers ──────────────────────────────────────────────────────────────
-    map.addSource(MARKERS_SRC, {
-      type: 'geojson',
-      data: emptyFC(),
-      cluster: true,
-      clusterMaxZoom: 16,
-      clusterRadius: 40,
-    })
-
-    // Cluster circles
-    map.addLayer({
-      id: 'markers-clusters',
-      type: 'circle',
-      source: MARKERS_SRC,
-      filter: ['has', 'point_count'],
-      paint: {
-        'circle-color': ['step', ['get', 'point_count'], '#4f8ef7', 5, '#a78bfa', 20, '#f59e0b'],
-        'circle-radius': ['step', ['get', 'point_count'], 14, 5, 18, 20, 22],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': 'rgba(255,255,255,0.2)',
-      },
-    })
-
-    map.addLayer({
-      id: 'markers-cluster-count',
-      type: 'symbol',
-      source: MARKERS_SRC,
-      filter: ['has', 'point_count'],
-      layout: {
-        'text-field': '{point_count_abbreviated}',
-        'text-font': ['Noto Sans Bold'],
-        'text-size': 11,
-      },
-      paint: { 'text-color': '#fff' },
-    })
-
-    // Individual (unclustered) markers
-    map.addLayer({
-      id: 'markers-unclustered',
-      type: 'circle',
-      source: MARKERS_SRC,
-      filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-radius': 6,
-        'circle-color': [
-          'match', ['get', 'kind'],
-          'sentry', '#f59e0b',
-          'saved', '#60a5fa',
-          '#94a3b8',
-        ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': [
-          'case',
-          ['==', ['get', 'id'], store.selectedClipId ?? -1],
-          '#fff',
-          'rgba(255,255,255,0.25)',
-        ],
-        'circle-stroke-opacity': 1,
-      },
-    })
-
-    // ── Spider ───────────────────────────────────────────────────────────────
-    map.addSource(SPIDER_SRC, { type: 'geojson', data: emptyFC() })
-    map.addSource(SPIDER_LEGS_SRC, { type: 'geojson', data: emptyFC() })
-
-    map.addLayer({
-      id: 'spider-legs',
-      type: 'line',
-      source: SPIDER_LEGS_SRC,
-      paint: { 'line-color': 'rgba(255,255,255,0.25)', 'line-width': 1 },
-    })
-
-    map.addLayer({
-      id: 'spider-markers',
-      type: 'circle',
-      source: SPIDER_SRC,
-      paint: {
-        'circle-radius': 7,
-        'circle-color': [
-          'match', ['get', 'kind'],
-          'sentry', '#f59e0b',
-          'saved', '#60a5fa',
-          '#94a3b8',
-        ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': 'rgba(255,255,255,0.5)',
-      },
-    })
-
-    // ── Click handlers ───────────────────────────────────────────────────────
-    map.on('click', 'markers-clusters', onClusterClick)
-    map.on('click', 'markers-unclustered', onMarkerClick)
-    map.on('click', 'spider-markers', onSpiderMarkerClick)
-    map.on('dblclick', 'markers-unclustered', onMarkerDblClick)
-    map.on('dblclick', 'spider-markers', onSpiderMarkerDblClick)
-    map.on('click', onMapClick)
-
-    // Cursor changes
-    for (const layer of ['markers-clusters', 'markers-unclustered', 'spider-markers']) {
-      map.on('mouseenter', layer, () => { if (map) map.getCanvas().style.cursor = 'pointer' })
-      map.on('mouseleave', layer, () => { if (map) map.getCanvas().style.cursor = '' })
-    }
-  })
+const { ready } = useMapLifecycle(container, {
+  options: () => ({ zoom: 4, center: [-98, 39], fadeDuration: 150 }),
+  onCreate: (m) => {
+    map = m
+    m.addControl(new maplibregl.NavigationControl(), 'top-right')
+    m.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right')
+  },
+  onLoad: (m) => addLayers(m),
 })
+
+function addLayers(map: maplibregl.Map) {
+  addArrowImage(map)
+  addPinImage(map, 'pin-start', '#34d399')
+  addPinImage(map, 'pin-end', '#f87171')
+
+  // ── Track ────────────────────────────────────────────────────────────────
+  map.addSource(TRACK_SRC, { type: 'geojson', data: emptyFC() })
+  map.addSource(ENDPOINTS_SRC, { type: 'geojson', data: emptyFC() })
+
+  map.addLayer({
+    id: 'track-line',
+    type: 'line',
+    source: TRACK_SRC,
+    layout: { 'line-join': 'round', 'line-cap': 'round' },
+    paint: { 'line-color': '#4f8ef7', 'line-width': 2.5, 'line-opacity': 0.85 },
+  })
+
+  map.addLayer({
+    id: 'track-arrows',
+    type: 'symbol',
+    source: TRACK_SRC,
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 60,
+      'icon-image': 'track-arrow',
+      'icon-size': 0.9,
+      'icon-rotation-alignment': 'map',
+      'icon-keep-upright': false,
+      'icon-allow-overlap': false,
+    },
+  })
+
+  map.addLayer({
+    id: 'track-endpoints',
+    type: 'symbol',
+    source: ENDPOINTS_SRC,
+    layout: {
+      'icon-image': ['match', ['get', 'role'], 'start', 'pin-start', 'pin-end'],
+      'icon-size': 1,
+      'icon-allow-overlap': true,
+    },
+  })
+
+  // ── Markers ──────────────────────────────────────────────────────────────
+  map.addSource(MARKERS_SRC, {
+    type: 'geojson',
+    data: emptyFC(),
+    cluster: true,
+    clusterMaxZoom: 16,
+    clusterRadius: 40,
+  })
+
+  // Cluster circles
+  map.addLayer({
+    id: 'markers-clusters',
+    type: 'circle',
+    source: MARKERS_SRC,
+    filter: ['has', 'point_count'],
+    paint: {
+      'circle-color': ['step', ['get', 'point_count'], '#4f8ef7', 5, '#a78bfa', 20, '#f59e0b'],
+      'circle-radius': ['step', ['get', 'point_count'], 14, 5, 18, 20, 22],
+      'circle-stroke-width': 2,
+      'circle-stroke-color': 'rgba(255,255,255,0.2)',
+    },
+  })
+
+  map.addLayer({
+    id: 'markers-cluster-count',
+    type: 'symbol',
+    source: MARKERS_SRC,
+    filter: ['has', 'point_count'],
+    layout: {
+      'text-field': '{point_count_abbreviated}',
+      'text-font': ['Noto Sans Bold'],
+      'text-size': 11,
+    },
+    paint: { 'text-color': '#fff' },
+  })
+
+  // Individual (unclustered) markers
+  map.addLayer({
+    id: 'markers-unclustered',
+    type: 'circle',
+    source: MARKERS_SRC,
+    filter: ['!', ['has', 'point_count']],
+    paint: {
+      'circle-radius': 6,
+      'circle-color': [
+        'match', ['get', 'kind'],
+        'sentry', '#f59e0b',
+        'saved', '#60a5fa',
+        '#94a3b8',
+      ],
+      'circle-stroke-width': 2,
+      'circle-stroke-color': [
+        'case',
+        ['==', ['get', 'id'], store.selectedClipId ?? -1],
+        '#fff',
+        'rgba(255,255,255,0.25)',
+      ],
+      'circle-stroke-opacity': 1,
+    },
+  })
+
+  // ── Spider ───────────────────────────────────────────────────────────────
+  map.addSource(SPIDER_SRC, { type: 'geojson', data: emptyFC() })
+  map.addSource(SPIDER_LEGS_SRC, { type: 'geojson', data: emptyFC() })
+
+  map.addLayer({
+    id: 'spider-legs',
+    type: 'line',
+    source: SPIDER_LEGS_SRC,
+    paint: { 'line-color': 'rgba(255,255,255,0.25)', 'line-width': 1 },
+  })
+
+  map.addLayer({
+    id: 'spider-markers',
+    type: 'circle',
+    source: SPIDER_SRC,
+    paint: {
+      'circle-radius': 7,
+      'circle-color': [
+        'match', ['get', 'kind'],
+        'sentry', '#f59e0b',
+        'saved', '#60a5fa',
+        '#94a3b8',
+      ],
+      'circle-stroke-width': 2,
+      'circle-stroke-color': 'rgba(255,255,255,0.5)',
+    },
+  })
+
+  // ── Click handlers ───────────────────────────────────────────────────────
+  map.on('click', 'markers-clusters', onClusterClick)
+  map.on('click', 'markers-unclustered', onMarkerClick)
+  map.on('click', 'spider-markers', onSpiderMarkerClick)
+  map.on('dblclick', 'markers-unclustered', onMarkerDblClick)
+  map.on('dblclick', 'spider-markers', onSpiderMarkerDblClick)
+  map.on('click', onMapClick)
+
+  // Cursor changes
+  for (const layer of ['markers-clusters', 'markers-unclustered', 'spider-markers']) {
+    map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer' })
+    map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = '' })
+  }
+}
 
 onUnmounted(() => {
   popup?.remove()
-  map?.remove()
+  map = null // removed by useMapLifecycle
 })
 
 // ── Watchers ────────────────────────────────────────────────────────────────
 
-watch([() => store.trackRuns, () => store.markers], ([runs, markers]) => {
-  if (!map?.loaded()) return
-  updateMapData(runs, markers)
+// Depends on `ready` too, so data that arrived before the map loaded (or was
+// already in the store when the view remounted) is drawn once it has.
+watch([ready, () => store.trackRuns, () => store.markers], ([isReady, runs, markers]) => {
+  if (isReady) updateMapData(runs, markers)
+}, { immediate: true })
+
+watch([ready, () => store.selectedClipId], ([isReady, id]) => {
+  if (isReady) updateSelectedPaint(id)
 })
 
-watch(() => store.selectedClipId, (id) => {
-  updateSelectedPaint(id)
-})
-
-watch(showTrack, (v) => {
-  if (!map?.loaded()) return
+watch([ready, showTrack], ([isReady, v]) => {
+  if (!isReady || !map) return
   const vis = v ? 'visible' : 'none'
   for (const l of ['track-line', 'track-arrows', 'track-endpoints']) {
     if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', vis)
