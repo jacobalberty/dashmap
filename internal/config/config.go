@@ -48,31 +48,46 @@ type Config struct {
 	TrackMaxRows      int           // most track points /api/track loads before sampling
 	ClipMarkersMax    int           // hard cap on /api/clip-markers rows
 	ClipsDefaultLimit int           // default /api/clips page size
-	ClipsMaxLimit     int
+	ClipsMaxLimit     int           // max /api/clips page size
 	StreamIdleTimeout time.Duration // longest a client may stall a video/zip stream
 	PruneMissing      bool          // delete rows for footage no longer on disk
-	PruneMaxFraction  float64       // refuse to prune more than this share of a car's segments in one scan           // max /api/clips page size
+	PruneMaxFraction  float64       // refuse to prune more than this share of a car's segments in one scan
 }
 
-func Load() (*Config, error) {
+// Load reads the configuration from the environment.
+func Load() (*Config, error) { return load(os.Getenv) }
+
+// Defaults returns the configuration with every setting at its default, as
+// Load would with an empty environment. Tests use it instead of copying the
+// defaults by hand.
+func Defaults() *Config {
+	c, err := load(func(string) string { return "" })
+	if err != nil {
+		panic("config: defaults do not validate: " + err.Error())
+	}
+	return c
+}
+
+func load(getenv func(string) string) (*Config, error) {
+	e := env(getenv)
 	c := &Config{
-		HTTPAddr:       getEnv("HTTP_ADDR", ":8080"),
-		DatabaseURL:    os.Getenv("DATABASE_URL"),
-		VideoRoot:      os.Getenv("VIDEO_ROOT"),
-		LogLevel:       getEnv("LOG_LEVEL", "info"),
-		LogFormat:      getEnv("LOG_FORMAT", "json"),
-		CarKey:         getEnv("CAR_KEY", "default"),
-		CarDisplayName: os.Getenv("CAR_DISPLAY_NAME"),
-		BasemapPMTiles: os.Getenv("BASEMAP_PMTILES"),
-		ZipCompression: getEnv("ZIP_COMPRESSION", "store"),
+		HTTPAddr:       e.str("HTTP_ADDR", ":8080"),
+		DatabaseURL:    e("DATABASE_URL"),
+		VideoRoot:      e("VIDEO_ROOT"),
+		LogLevel:       e.str("LOG_LEVEL", "info"),
+		LogFormat:      e.str("LOG_FORMAT", "json"),
+		CarKey:         e.str("CAR_KEY", "default"),
+		CarDisplayName: e("CAR_DISPLAY_NAME"),
+		BasemapPMTiles: e("BASEMAP_PMTILES"),
+		ZipCompression: e.str("ZIP_COMPRESSION", "store"),
 	}
 
 	var err error
-	if c.AutoMigrate, err = getEnvBool("AUTO_MIGRATE", true); err != nil {
+	if c.AutoMigrate, err = e.bool("AUTO_MIGRATE", true); err != nil {
 		return nil, err
 	}
 
-	fps, err := strconv.ParseFloat(getEnv("DEFAULT_FPS", "36"), 64)
+	fps, err := strconv.ParseFloat(e.str("DEFAULT_FPS", "36"), 64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid DEFAULT_FPS: %w", err)
 	}
@@ -81,7 +96,7 @@ func Load() (*Config, error) {
 	}
 	c.DefaultFPS = fps
 
-	if c.Watch, err = getEnvBool("WATCH", true); err != nil {
+	if c.Watch, err = e.bool("WATCH", true); err != nil {
 		return nil, err
 	}
 
@@ -91,7 +106,7 @@ func Load() (*Config, error) {
 	if c.Watch {
 		defInterval = "0"
 	}
-	interval, err := time.ParseDuration(getEnv("SCAN_INTERVAL", defInterval))
+	interval, err := time.ParseDuration(e.str("SCAN_INTERVAL", defInterval))
 	if err != nil {
 		return nil, fmt.Errorf("invalid SCAN_INTERVAL: %w", err)
 	}
@@ -100,7 +115,7 @@ func Load() (*Config, error) {
 	}
 	c.ScanInterval = interval
 
-	debounce, err := time.ParseDuration(getEnv("WATCH_DEBOUNCE", "30s"))
+	debounce, err := time.ParseDuration(e.str("WATCH_DEBOUNCE", "30s"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid WATCH_DEBOUNCE: %w", err)
 	}
@@ -109,7 +124,7 @@ func Load() (*Config, error) {
 	}
 	c.WatchDebounce = debounce
 
-	seiRate, err := strconv.ParseFloat(getEnv("SEI_SAMPLE_RATE", "1.0"), 64)
+	seiRate, err := strconv.ParseFloat(e.str("SEI_SAMPLE_RATE", "1.0"), 64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid SEI_SAMPLE_RATE: %w", err)
 	}
@@ -118,7 +133,7 @@ func Load() (*Config, error) {
 	}
 	c.SEISampleRate = seiRate
 
-	if c.IngestConcurrency, err = getEnvPositiveInt("INGEST_CONCURRENCY", runtime.NumCPU()); err != nil {
+	if c.IngestConcurrency, err = e.posInt("INGEST_CONCURRENCY", runtime.NumCPU()); err != nil {
 		return nil, err
 	}
 
@@ -126,13 +141,13 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid ZIP_COMPRESSION %q: want store or deflate", c.ZipCompression)
 	}
 
-	trackGap, err := time.ParseDuration(getEnv("TRACK_GAP", "2m"))
+	trackGap, err := time.ParseDuration(e.str("TRACK_GAP", "2m"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid TRACK_GAP: %w", err)
 	}
 	c.TrackGap = trackGap
 
-	simplify, err := strconv.ParseFloat(getEnv("TRACK_SIMPLIFY_M", "5"), 64)
+	simplify, err := strconv.ParseFloat(e.str("TRACK_SIMPLIFY_M", "5"), 64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid TRACK_SIMPLIFY_M: %w", err)
 	}
@@ -141,37 +156,37 @@ func Load() (*Config, error) {
 	}
 	c.TrackSimplifyM = simplify
 
-	c.TrackMaxPoints, err = getEnvPositiveInt("TRACK_MAX_POINTS", 10000)
+	c.TrackMaxPoints, err = e.posInt("TRACK_MAX_POINTS", 10000)
 	if err != nil {
 		return nil, err
 	}
-	c.TrackMaxRows, err = getEnvPositiveInt("TRACK_MAX_ROWS", 250000)
+	c.TrackMaxRows, err = e.posInt("TRACK_MAX_ROWS", 250000)
 	if err != nil {
 		return nil, err
 	}
-	c.ClipMarkersMax, err = getEnvPositiveInt("CLIP_MARKERS_MAX", 10000)
+	c.ClipMarkersMax, err = e.posInt("CLIP_MARKERS_MAX", 10000)
 	if err != nil {
 		return nil, err
 	}
-	c.ClipsDefaultLimit, err = getEnvPositiveInt("CLIPS_DEFAULT_LIMIT", 500)
+	c.ClipsDefaultLimit, err = e.posInt("CLIPS_DEFAULT_LIMIT", 500)
 	if err != nil {
 		return nil, err
 	}
-	c.ClipsMaxLimit, err = getEnvPositiveInt("CLIPS_MAX_LIMIT", 2000)
+	c.ClipsMaxLimit, err = e.posInt("CLIPS_MAX_LIMIT", 2000)
 	if err != nil {
 		return nil, err
 	}
-	idle, err := time.ParseDuration(getEnv("STREAM_IDLE_TIMEOUT", "2m"))
+	idle, err := time.ParseDuration(e.str("STREAM_IDLE_TIMEOUT", "2m"))
 	if err != nil || idle <= 0 {
-		return nil, fmt.Errorf("invalid STREAM_IDLE_TIMEOUT %q: want a positive duration", getEnv("STREAM_IDLE_TIMEOUT", ""))
+		return nil, fmt.Errorf("invalid STREAM_IDLE_TIMEOUT %q: want a positive duration", e.str("STREAM_IDLE_TIMEOUT", ""))
 	}
 	c.StreamIdleTimeout = idle
-	if c.PruneMissing, err = getEnvBool("PRUNE_MISSING", true); err != nil {
+	if c.PruneMissing, err = e.bool("PRUNE_MISSING", true); err != nil {
 		return nil, err
 	}
-	frac, err := strconv.ParseFloat(getEnv("PRUNE_MAX_FRACTION", "0.5"), 64)
+	frac, err := strconv.ParseFloat(e.str("PRUNE_MAX_FRACTION", "0.5"), 64)
 	if err != nil || !(frac > 0 && frac <= 1) {
-		return nil, fmt.Errorf("invalid PRUNE_MAX_FRACTION %q: want a number in (0, 1]", getEnv("PRUNE_MAX_FRACTION", ""))
+		return nil, fmt.Errorf("invalid PRUNE_MAX_FRACTION %q: want a number in (0, 1]", e.str("PRUNE_MAX_FRACTION", ""))
 	}
 	c.PruneMaxFraction = frac
 	if c.ClipsDefaultLimit > c.ClipsMaxLimit {
@@ -182,17 +197,20 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-func getEnv(key, def string) string {
-	if v := os.Getenv(key); v != "" {
+// env looks settings up by name; Load uses os.Getenv.
+type env func(string) string
+
+func (e env) str(key, def string) string {
+	if v := e(key); v != "" {
 		return v
 	}
 	return def
 }
 
-// getEnvBool parses a boolean setting. A value that does not parse is an
-// error rather than the default: AUTO_MIGRATE=flase must not mean "migrate".
-func getEnvBool(key string, def bool) (bool, error) {
-	v := os.Getenv(key)
+// bool parses a boolean setting. A value that does not parse is an error
+// rather than the default: AUTO_MIGRATE=flase must not mean "migrate".
+func (e env) bool(key string, def bool) (bool, error) {
+	v := e(key)
 	if v == "" {
 		return def, nil
 	}
@@ -203,8 +221,8 @@ func getEnvBool(key string, def bool) (bool, error) {
 	return b, nil
 }
 
-func getEnvPositiveInt(key string, def int) (int, error) {
-	n, err := strconv.Atoi(getEnv(key, strconv.Itoa(def)))
+func (e env) posInt(key string, def int) (int, error) {
+	n, err := strconv.Atoi(e.str(key, strconv.Itoa(def)))
 	if err != nil || n < 1 {
 		return 0, fmt.Errorf("invalid %s: want a positive integer", key)
 	}

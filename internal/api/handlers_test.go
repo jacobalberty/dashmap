@@ -90,26 +90,14 @@ func testServer(t *testing.T, q Querier, res *media.Resolver) *Server {
 		Querier:  q,
 		Resolver: res,
 		Pinger:   &stubPinger{},
-		Cfg: &config.Config{
-			CarKey:            "default",
-			ScanInterval:      5 * time.Minute,
-			ZipCompression:    "store",
-			TrackGap:          2 * time.Minute,
-			TrackSimplifyM:    5,
-			TrackMaxPoints:    10000,
-			TrackMaxRows:      250000,
-			StreamIdleTimeout: 2 * time.Minute,
-			ClipMarkersMax:    10000,
-			ClipsDefaultLimit: 500,
-			ClipsMaxLimit:     2000,
-		},
+		Cfg:      config.Defaults(),
 	})
 }
 
 func do(srv *Server, method, target string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, req)
+	srv.srv.Handler.ServeHTTP(rec, req) // the full middleware chain, as served
 	return rec
 }
 
@@ -300,6 +288,7 @@ func TestSPAFallbackIsGETOnly(t *testing.T) {
 	srv.deps.SPA = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("<!doctype html>spa"))
 	})
+	srv.srv.Handler = srv.handler()
 	for _, tc := range []struct {
 		method, path string
 		want         int

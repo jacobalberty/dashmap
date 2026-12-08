@@ -40,13 +40,19 @@ func NewServer(addr string, deps Deps) *Server {
 	s.cancelRequests = cancel
 	s.srv = &http.Server{
 		Addr:              addr,
-		Handler:           chain(s.routes(), withLogging, withRecovery, withSecurityHeaders),
+		Handler:           s.handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return base },
 		// WriteTimeout intentionally unset: range-streaming needs unbounded writes.
 	}
 	return s
+}
+
+// handler is the full request chain: logging outermost, then panic recovery
+// (inside logging, so panicking requests are logged), then security headers.
+func (s *Server) handler() http.Handler {
+	return chain(s.routes(), withLogging, withRecovery, withSecurityHeaders)
 }
 
 func (s *Server) Start() error {
