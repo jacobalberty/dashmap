@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,29 +15,34 @@ import (
 
 // knownSegment is what the database has recorded for one segment file, used
 // to tell whether a clip has to be processed again.
+// A NULL column loads as -1 (size, mtime) or 0 (rate, version), which no real
+// file or extraction has, so it never matches.
 type knownSegment struct {
-	size                *int64
-	mtime               *time.Time
-	seiRateHz           *float32
-	seiExtractorVersion *int32
+	size       int64
+	mtimeMicro int64   // file mtime, Unix microseconds (Postgres' precision)
+	seiRateHz  float32 // 0: SEI never extracted from this file
+	seiVersion int32   // 0: SEI never extracted from this file
 }
 
 // matches reports whether s is the same file the row was recorded from.
 func (k knownSegment) matches(s segment) bool {
-	return k.size != nil && *k.size == s.size && k.mtime != nil && k.mtime.Equal(s.mtime)
+	return k.size == s.size && k.mtimeMicro == s.mtime.UnixMicro()
 }
 
 // extracted reports whether SEI was extracted from this file with the current
 // extractor at rateHz.
 func (k knownSegment) extracted(rateHz float64) bool {
-	return k.seiExtractorVersion != nil && *k.seiExtractorVersion >= sei.ExtractorVersion &&
-		k.seiRateHz != nil && float64(*k.seiRateHz) == rateHz
+	return k.seiVersion >= sei.ExtractorVersion && float64(k.seiRateHz) == rateHz
 }
 
 // loadSegments returns every segment recorded for the car, keyed by rel_path.
 func loadSegments(ctx context.Context, pool *pgxpool.Pool, carID int64) (map[string]knownSegment, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT s.rel_path, s.size_bytes, s.file_mtime, s.sei_rate_hz, s.sei_extractor_version
+		SELECT s.rel_path,
+		       COALESCE(s.size_bytes, -1),
+		       COALESCE((extract(epoch FROM s.file_mtime) * 1000000)::bigint, -1),
+		       COALESCE(s.sei_rate_hz, 0),
+		       COALESCE(s.sei_extractor_version, 0)
 		FROM segments s JOIN clips c ON c.id = s.clip_id
 		WHERE c.car_id = $1`,
 		carID,
@@ -49,7 +55,7 @@ func loadSegments(ctx context.Context, pool *pgxpool.Pool, carID int64) (map[str
 	for rows.Next() {
 		var rel string
 		var k knownSegment
-		if err := rows.Scan(&rel, &k.size, &k.mtime, &k.seiRateHz, &k.seiExtractorVersion); err != nil {
+		if err := rows.Scan(&rel, &k.size, &k.mtimeMicro, &k.seiRateHz, &k.seiVersion); err != nil {
 			return nil, err
 		}
 		known[rel] = k
@@ -132,32 +138,53 @@ type eventRow struct {
 	thumb  *string // thumb.png rel path, if present
 }
 
-// upsertEvents upserts all rows in one round trip and returns their ids keyed
-// by folder rel path. A row whose content is unchanged is not rewritten.
-func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []eventRow) (map[string]int64, error) {
-	ids := map[string]int64{}
-	if len(rows) == 0 {
-		return ids, nil
+// fingerprint is a hash of the row's content, so an unchanged row need not be
+// sent again.
+func (r eventRow) fingerprint() uint64 {
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, // writing to a hash cannot fail
+		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		r.folder.kind, r.folder.folderTS.Format(time.RFC3339Nano), r.ev.EventTS.Format(time.RFC3339Nano),
+		r.ev.City, optional(r.ev.EstLat), optional(r.ev.EstLon), r.ev.Reason, r.ev.Camera,
+		optional(r.thumb), r.ev.Raw)
+	return h.Sum64()
+}
+
+// optional formats p's value, or "-" for nil.
+func optional[T any](p *T) string {
+	if p == nil {
+		return "-"
 	}
-	// Rows the upsert leaves untouched return nothing, so look their ids up.
-	existing, err := pool.Query(ctx, `SELECT folder_rel_path, id FROM events WHERE car_id = $1`, carID)
+	return fmt.Sprint(*p)
+}
+
+// loadEventIDs returns the ids of the car's event rows, keyed by folder rel
+// path.
+func loadEventIDs(ctx context.Context, pool *pgxpool.Pool, carID int64) (map[string]int64, error) {
+	rows, err := pool.Query(ctx, `SELECT folder_rel_path, id FROM events WHERE car_id = $1`, carID)
 	if err != nil {
 		return nil, err
 	}
-	for existing.Next() {
+	defer rows.Close()
+	ids := map[string]int64{}
+	for rows.Next() {
 		var rel string
 		var id int64
-		if err := existing.Scan(&rel, &id); err != nil {
-			existing.Close()
+		if err := rows.Scan(&rel, &id); err != nil {
 			return nil, err
 		}
 		ids[rel] = id
 	}
-	existing.Close()
-	if err := existing.Err(); err != nil {
-		return nil, err
-	}
+	return ids, rows.Err()
+}
 
+// upsertEvents upserts rows in one round trip and records their ids in ids. A
+// row whose content is unchanged is not rewritten, so its id must already be
+// in ids (see loadEventIDs).
+func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []eventRow, ids map[string]int64) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	b := &pgx.Batch{}
 	for _, r := range rows {
 		b.Queue(`
@@ -192,12 +219,15 @@ func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []e
 		case err == nil:
 			ids[r.folder.relPath] = id
 		case errors.Is(err, pgx.ErrNoRows):
-			// Unchanged; its id was loaded above.
+			// Unchanged in the database, so it was there when ids was loaded.
+			if _, ok := ids[r.folder.relPath]; !ok {
+				return fmt.Errorf("upsert event %s: unchanged row has no known id", r.folder.relPath)
+			}
 		default:
-			return nil, fmt.Errorf("upsert event %s: %w", r.folder.relPath, err)
+			return fmt.Errorf("upsert event %s: %w", r.folder.relPath, err)
 		}
 	}
-	return ids, br.Close()
+	return br.Close()
 }
 
 // upsertClip upserts a clip row and returns its id.

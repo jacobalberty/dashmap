@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,13 +47,16 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 
 	go heartbeat(ctx, pool, carID)
 
+	// What the database holds, remembered between scans so a scan with nothing
+	// new costs no Postgres round trips beyond its own bookkeeping.
+	st := &scanState{}
 	scan := func() error {
 		slog.Info("ingest: scan started")
 		if err := markScanStarted(ctx, pool, carID); err != nil {
 			slog.Warn("ingest: mark scan started failed", "err", err)
 		}
 		start := time.Now()
-		n, err := runScan(ctx, cfg, pool, carID)
+		n, err := runScan(ctx, cfg, pool, carID, st)
 		if err != nil && n == (scanCounts{}) {
 			slog.Error("ingest: scan failed", "err", err)
 			return err
@@ -66,6 +70,7 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 			"clips_skipped", n.skipped,
 			"errored", n.errored,
 			"track_points_written", n.trackPoints,
+			"events_upserted", st.eventsUpserted,
 		)
 		return err
 	}
@@ -105,23 +110,60 @@ type clipJob struct {
 	cl     clip
 }
 
+// scanState is what the worker remembers between scans: what the database
+// holds for each segment and event, so a scan with nothing new reads and
+// writes nothing in Postgres. The worker is the only writer, so it stays
+// accurate; it is reloaded after a failed scan, in case a write went through
+// that it does not know about.
+type scanState struct {
+	loaded    bool
+	segments  map[string]knownSegment // by rel path
+	eventIDs  map[string]int64        // by folder rel path
+	eventSent map[string]uint64       // folder rel path -> fingerprint of the row last upserted
+	hwGen     string                  // hardware generation last written
+
+	loads          int // times the state was loaded from Postgres
+	eventsUpserted int // event rows sent by the last scan
+}
+
+func (st *scanState) load(ctx context.Context, pool *pgxpool.Pool, carID int64) error {
+	if st.loaded {
+		return nil
+	}
+	segs, err := loadSegments(ctx, pool, carID)
+	if err != nil {
+		return err
+	}
+	ids, err := loadEventIDs(ctx, pool, carID)
+	if err != nil {
+		return err
+	}
+	st.segments, st.eventIDs, st.eventSent, st.hwGen = segs, ids, map[string]uint64{}, ""
+	st.loaded = true
+	st.loads++
+	return nil
+}
+
 // runScan walks the whole footage tree and brings the database up to date
-// with it. Only clips whose files are new or changed, or whose SEI was
-// extracted by an older extractor, are processed; the rest cost no writes.
-// It returns an error if anything could not be ingested, so the caller can
-// retry.
-func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64) (scanCounts, error) {
+// with it, using and updating st. Only clips whose files are new or changed,
+// or whose SEI was extracted by an older extractor, are processed; the rest
+// cost nothing. It returns an error if anything could not be ingested, so the
+// caller can retry.
+func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, st *scanState) (counts scanCounts, err error) {
+	defer func() {
+		if err != nil {
+			st.loaded = false // reload next time
+		}
+	}()
+	if err := st.load(ctx, pool, carID); err != nil {
+		return scanCounts{}, err
+	}
 	root := detectRoot(cfg.VideoRoot)
 	events, recentAbs, err := walkFolders(root, cfg.VideoRoot)
 	if err != nil {
 		return scanCounts{}, err
 	}
-	known, err := loadSegments(ctx, pool, carID)
-	if err != nil {
-		return scanCounts{}, err
-	}
 
-	var counts scanCounts
 	cameras := map[string]bool{}
 	var jobs []clipJob
 	var eventRows []eventRow
@@ -151,35 +193,66 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		}
 	}
 
-	eventIDs, err := upsertEvents(ctx, pool, carID, eventRows)
-	if err != nil {
+	// Send only event rows that differ from what was last sent.
+	var send []eventRow
+	sent := map[string]uint64{}
+	for _, r := range eventRows {
+		if fp := r.fingerprint(); st.eventSent[r.folder.relPath] != fp {
+			send = append(send, r)
+			sent[r.folder.relPath] = fp
+		}
+	}
+	if err := upsertEvents(ctx, pool, carID, send, st.eventIDs); err != nil {
 		return counts, err
 	}
+	maps.Copy(st.eventSent, sent)
+	st.eventsUpserted = len(send)
 
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(cfg.IngestConcurrency)
+	// Decide what needs work before starting any, so the goroutines below
+	// never read st.segments while others update it.
+	type work struct {
+		job     clipJob
+		eventID *int64
+		prev    map[string]knownSegment
+	}
+	var todo []work
 	for _, j := range jobs {
-		if clipUpToDate(j.cl, known, cfg.SEISampleRate) {
-			atomic.AddInt64(&counts.skipped, 1)
+		if clipUpToDate(j.cl, st.segments, cfg.SEISampleRate) {
+			counts.skipped++
 			continue
 		}
-		var eventID *int64
+		w := work{job: j, prev: map[string]knownSegment{}}
 		if j.folder != "" {
-			id, ok := eventIDs[j.folder]
+			id, ok := st.eventIDs[j.folder]
 			if !ok {
 				slog.Warn("ingest: no event row for folder", "folder", j.folder)
-				atomic.AddInt64(&counts.errored, 1)
+				counts.errored++
 				continue
 			}
-			eventID = &id
+			w.eventID = &id
 		}
+		for _, s := range j.cl.segments {
+			if k, ok := st.segments[s.relPath]; ok {
+				w.prev[s.relPath] = k
+			}
+		}
+		todo = append(todo, w)
+	}
+
+	var mu sync.Mutex
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(cfg.IngestConcurrency)
+	for _, w := range todo {
 		g.Go(func() error {
-			tp, err := processClip(gctx, cfg, pool, carID, j.kind, eventID, j.cl)
+			written, tp, err := processClip(gctx, cfg, pool, carID, w.job.kind, w.eventID, w.job.cl, w.prev)
 			if err != nil {
-				slog.Warn("ingest: clip error", "folder", j.folder, "clip_ts", j.cl.ts, "err", err)
+				slog.Warn("ingest: clip error", "folder", w.job.folder, "clip_ts", w.job.cl.ts, "err", err)
 				atomic.AddInt64(&counts.errored, 1)
 				return nil // log-and-continue
 			}
+			mu.Lock()
+			maps.Copy(st.segments, written)
+			mu.Unlock()
 			atomic.AddInt64(&counts.trackPoints, int64(tp))
 			atomic.AddInt64(&counts.processed, 1)
 			return nil
@@ -191,8 +264,12 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 
 	// The camera set is only complete if every folder could be read.
 	if counts.errored == 0 && len(cameras) > 0 {
-		if err := updateCarHW(ctx, pool, carID, hwGeneration(cameras)); err != nil {
-			slog.Warn("ingest: updateCarHW error", "err", err)
+		if gen := hwGeneration(cameras); gen != st.hwGen {
+			if err := updateCarHW(ctx, pool, carID, gen); err != nil {
+				slog.Warn("ingest: updateCarHW error", "err", err)
+			} else {
+				st.hwGen = gen
+			}
 		}
 	}
 	if counts.errored > 0 {
@@ -243,25 +320,36 @@ func readEventRow(ef eventFolder, videoRoot string) eventRow {
 	return r
 }
 
-// processClip records one clip (all its camera segments) and extracts its
-// track. Files are read first, so the transaction only covers the writes.
-func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, kind ClipKind, eventID *int64, cl clip) (int, error) {
+// processClip records what is new or changed in clip cl since prev (the
+// recorded state of its files) and returns the new recorded state of the files
+// it wrote. The representative camera's SEI is extracted again only if that
+// file is new, changed, or was extracted by an older extractor: when only
+// another camera's file arrives, that file is recorded and probed and the
+// clip's track is left alone. Files are read first, so the transaction only
+// covers the writes.
+func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, kind ClipKind, eventID *int64,
+	cl clip, prev map[string]knownSegment) (written map[string]knownSegment, trackPoints int, _ error) {
 	repCamera := preferredCamera(cl.segments)
-
-	// Extract SEI from the representative camera file. A file that cannot be
-	// parsed (truncated or corrupt) is recorded as having no SEI: that will
-	// not change unless the file does, and a changed file is processed again.
-	var result *sei.Result
+	changed := func(s segment) bool {
+		k, ok := prev[s.relPath]
+		return !ok || !k.matches(s)
+	}
 	var rep *segment
 	for i := range cl.segments {
 		if cl.segments[i].camera == repCamera {
 			rep = &cl.segments[i]
 		}
 	}
-	if rep != nil {
+	extract := rep != nil && (changed(*rep) || !prev[rep.relPath].extracted(cfg.SEISampleRate))
+
+	// Extract SEI from the representative camera file. A file that cannot be
+	// parsed (truncated or corrupt) is recorded as having no SEI: that will
+	// not change unless the file does, and a changed file is processed again.
+	var result *sei.Result
+	if extract {
 		f, err := os.Open(rep.absPath)
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
 		result, err = sei.Extract(f, cfg.DefaultFPS)
 		_ = f.Close()
@@ -272,15 +360,15 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 		}
 	}
 
-	// Probe has_sei for the other cameras.
+	// Probe has_sei for the other cameras' new or changed files.
 	probed := map[string]bool{}
 	for _, s := range cl.segments {
-		if s.camera == repCamera {
+		if s.camera == repCamera || !changed(s) {
 			continue
 		}
 		f, err := os.Open(s.absPath)
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
 		probed[s.relPath], _ = sei.Probe(f)
 		_ = f.Close()
@@ -307,43 +395,53 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	clipID, err := upsertClip(ctx, tx, carID, eventID, kind, cl.ts)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
+	written = map[string]knownSegment{}
+	rate := float32(cfg.SEISampleRate)
+	version := int32(sei.ExtractorVersion)
 	var repID int64
 	for _, s := range cl.segments {
+		isRep := s.camera == repCamera
+		if (isRep && !extract) || (!isRep && !changed(s)) {
+			continue // recorded as it is
+		}
 		id, err := upsertSegment(ctx, tx, clipID, s.camera, s.relPath, s.size, s.mtime)
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
-		if s.camera == repCamera {
+		k := prev[s.relPath] // probing leaves the extraction provenance as it was
+		k.size, k.mtimeMicro = s.size, s.mtime.UnixMicro()
+		if isRep {
 			repID = id
-			err = updateSegmentSEI(ctx, tx, id, result != nil && result.HasSEI,
-				float32(cfg.SEISampleRate), sei.ExtractorVersion)
+			err = updateSegmentSEI(ctx, tx, id, result != nil && result.HasSEI, rate, version)
+			k.seiRateHz, k.seiVersion = rate, version
 		} else {
 			err = updateSegmentHasSEI(ctx, tx, id, probed[s.relPath])
 		}
 		if err != nil {
-			return 0, err
+			return nil, 0, err
 		}
+		written[s.relPath] = k
 	}
-	if rep != nil {
+	if extract {
 		if err := replaceTrackPoints(ctx, tx, carID, clipID, repID, rows); err != nil {
-			return 0, err
+			return nil, 0, err
 		}
-	}
-	if err := updateClipDerived(ctx, tx, clipID, clipLat, clipLon, clipHasSEI, clipDur); err != nil {
-		return 0, err
+		if err := updateClipDerived(ctx, tx, clipID, clipLat, clipLon, clipHasSEI, clipDur); err != nil {
+			return nil, 0, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	return len(rows), nil
+	return written, len(rows), nil
 }
 
 // downsample converts a slice of pb.SeiMetadata (in file order) into
