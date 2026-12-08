@@ -30,9 +30,11 @@ func (k knownSegment) matches(s segment) bool {
 }
 
 // extracted reports whether SEI was extracted from this file with the current
-// extractor at rateHz.
+// extractor at rateHz. The rate is stored as REAL, so it is compared at
+// float32 precision: widening the stored value back to float64 does not give
+// rates like 0.1 back exactly.
 func (k knownSegment) extracted(rateHz float64) bool {
-	return k.seiVersion >= sei.ExtractorVersion && float64(k.seiRateHz) == rateHz
+	return k.seiVersion >= sei.ExtractorVersion && k.seiRateHz == float32(rateHz)
 }
 
 // loadSegments returns every segment recorded for the car, keyed by rel_path.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jacobalberty/dashmap/internal/pb"
+	"github.com/jacobalberty/dashmap/internal/sei"
 )
 
 // ---------------------------------------------------------------------------
@@ -376,5 +377,19 @@ func TestReadSegments_SymlinkUsesTarget(t *testing.T) {
 	}
 	if len(segs) != 1 || segs[0].size != 1234 {
 		t.Fatalf("segments = %+v, want one with the target's size 1234", segs)
+	}
+}
+
+// Rates float32 can't hold exactly must still match what was stored, or every
+// scan re-extracts the whole library.
+func TestKnownSegmentExtracted_InexactRates(t *testing.T) {
+	for _, rate := range []float64{1, 0.5, 0.2, 0.1, 1.0 / 3} {
+		k := knownSegment{seiVersion: sei.ExtractorVersion, seiRateHz: float32(rate)}
+		if !k.extracted(rate) {
+			t.Errorf("rate %v: stored as float32 %v, extracted() = false", rate, k.seiRateHz)
+		}
+	}
+	if (knownSegment{seiVersion: sei.ExtractorVersion, seiRateHz: 0.5}).extracted(1) {
+		t.Error("a different rate counted as extracted")
 	}
 }
