@@ -77,7 +77,12 @@ const cameraGridRef = ref<InstanceType<typeof CameraGrid> | null>(null)
 // playing once its videos are ready.
 let autoplayPending = false
 
+let clipReq = new AbortController()
+
 async function loadClip(id: number) {
+  // Rapid next/prev: drop the previous clip's requests and responses.
+  clipReq.abort()
+  const req = (clipReq = new AbortController())
   loading.value = true
   loadError.value = null
   clip.value = null
@@ -85,16 +90,22 @@ async function loadClip(id: number) {
   sync.reset()
 
   try {
-    const [detail, pts] = await Promise.all([getClipDetail(id), getClipTrack(id)])
+    const [detail, pts] = await Promise.all([
+      getClipDetail(id, { signal: req.signal }),
+      getClipTrack(id, { signal: req.signal }),
+    ])
+    if (req.signal.aborted) return
     clip.value = detail
     trackPts.value = pts
     sync.setRate(prefs.value.rate)
     if (autoplayPending) sync.playWhenReady()
   } catch (e) {
-    loadError.value = String(e)
+    if (!req.signal.aborted) loadError.value = String(e)
   } finally {
-    autoplayPending = false
-    loading.value = false
+    if (!req.signal.aborted) {
+      autoplayPending = false
+      loading.value = false
+    }
   }
 }
 

@@ -59,6 +59,13 @@ export const useBrowseStore = defineStore('browse', () => {
     return rangeToUTC(rangeFrom.value, rangeTo.value, tz.value)
   })
 
+  // ── request bookkeeping ─────────────────────────────────────────────────────
+  // A newer range or month supersedes requests still in flight: they are
+  // aborted, and their responses (or errors) are ignored if they land anyway,
+  // so a slow response can never overwrite a newer one.
+  let rangeReq = new AbortController()
+  let calendarReq = new AbortController()
+
   // ── actions ───────────────────────────────────────────────────────────────────
 
   async function loadCars() {
@@ -77,18 +84,19 @@ export const useBrowseStore = defineStore('browse', () => {
     calendarMonth.value = ym
     calendarLoading.value = true
     error.value = null
+    calendarReq.abort()
+    const req = (calendarReq = new AbortController())
     try {
       const { from, to } = monthBoundsUTC(ym, tz.value)
-      calendar.value = await getCalendar({
-        from,
-        to,
-        tz: tz.value,
-        car: selectedCarKey.value || undefined,
-      })
+      const days = await getCalendar(
+        { from, to, tz: tz.value, car: selectedCarKey.value || undefined },
+        { signal: req.signal },
+      )
+      if (!req.signal.aborted) calendar.value = days
     } catch (e) {
-      error.value = String(e)
+      if (!req.signal.aborted) error.value = String(e)
     } finally {
-      calendarLoading.value = false
+      if (!req.signal.aborted) calendarLoading.value = false
     }
   }
 
@@ -105,13 +113,17 @@ export const useBrowseStore = defineStore('browse', () => {
 
     const utc = rangeToUTC(from, to, tz.value)
     const car = selectedCarKey.value || undefined
+    rangeReq.abort()
+    const req = (rangeReq = new AbortController())
+    const opts = { signal: req.signal }
 
     try {
       const [markersRes, trackRes, clipsRes] = await Promise.all([
-        getClipMarkers({ from: utc.from, to: utc.to, car }),
-        getTrack({ from: utc.from, to: utc.to, car }),
-        getClips({ from: utc.from, to: utc.to, car, limit: 100 }),
+        getClipMarkers({ from: utc.from, to: utc.to, car }, opts),
+        getTrack({ from: utc.from, to: utc.to, car }, opts),
+        getClips({ from: utc.from, to: utc.to, car, limit: 100 }, opts),
       ])
+      if (req.signal.aborted) return
 
       markers.value = markersRes.data
       markersCapped.value = markersRes.meta.capped
@@ -123,10 +135,12 @@ export const useBrowseStore = defineStore('browse', () => {
       clipsOffset.value = clipsRes.data.length
       clipsHasMore.value = clipsRes.meta.has_more
     } catch (e) {
-      error.value = String(e)
+      if (!req.signal.aborted) error.value = String(e)
     } finally {
-      mapLoading.value = false
-      clipsLoading.value = false
+      if (!req.signal.aborted) {
+        mapLoading.value = false
+        clipsLoading.value = false
+      }
     }
   }
 
@@ -135,21 +149,21 @@ export const useBrowseStore = defineStore('browse', () => {
     clipsLoading.value = true
     const utc = rangeUTC.value!
     const car = selectedCarKey.value || undefined
+    // A page belongs to the range it was requested for: applyRange aborts it.
+    const req = rangeReq
     try {
-      const res = await getClips({
-        from: utc.from,
-        to: utc.to,
-        car,
-        limit: 100,
-        offset: clipsOffset.value,
-      })
+      const res = await getClips(
+        { from: utc.from, to: utc.to, car, limit: 100, offset: clipsOffset.value },
+        { signal: req.signal },
+      )
+      if (req.signal.aborted) return
       clips.value.push(...res.data)
       clipsOffset.value += res.data.length
       clipsHasMore.value = res.meta.has_more
     } catch (e) {
-      error.value = String(e)
+      if (!req.signal.aborted) error.value = String(e)
     } finally {
-      clipsLoading.value = false
+      if (!req.signal.aborted) clipsLoading.value = false
     }
   }
 
