@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"hash/fnv"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -420,24 +420,4 @@ func replaceTrackPoints(ctx context.Context, tx pgx.Tx, carID, clipID, segID int
 	})
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"track_points"}, cols, source)
 	return err
-}
-
-// trackPointRow holds one downsampled SEI sample ready for DB insertion.
-type trackPointRow struct {
-	ts                  time.Time
-	lat                 float64
-	lon                 float64
-	speedMPS            float32
-	headingDeg          float64
-	gear                int16
-	autopilot           int16
-	blinkerLeft         bool
-	blinkerRight        bool
-	brakeApplied        bool
-	acceleratorPedalPos float32
-	steeringWheelAngle  float32
-	accelX              float64
-	accelY              float64
-	accelZ              float64
-	seiVersion          int32
 }

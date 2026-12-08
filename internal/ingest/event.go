@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -83,4 +86,29 @@ func parseCoord(s string, limit float64) *float64 {
 		return nil
 	}
 	return &v
+}
+
+// readEventRow builds an event folder's row from its event.json and thumb.png.
+// A missing or unreadable event.json gives a minimal row, so every folder has
+// one.
+func readEventRow(ef eventFolder, videoRoot string) eventRow {
+	r := eventRow{folder: ef}
+	evPath := filepath.Join(ef.absPath, "event.json")
+	//nolint:gosec // G304: path is inside the operator-configured VIDEO_ROOT
+	if data, err := os.ReadFile(evPath); err == nil {
+		if r.ev, err = parseEventJSON(data); err != nil {
+			slog.Warn("ingest: bad event.json", "path", evPath, "err", err)
+			r.ev = nil
+		}
+	}
+	if r.ev == nil {
+		r.ev = &parsedEvent{EventTS: ef.folderTS, Raw: []byte("{}")}
+	}
+	thumbAbs := filepath.Join(ef.absPath, "thumb.png")
+	if _, err := os.Stat(thumbAbs); err == nil {
+		rel, _ := filepath.Rel(videoRoot, thumbAbs)
+		s := filepath.ToSlash(rel)
+		r.thumb = &s
+	}
+	return r
 }
