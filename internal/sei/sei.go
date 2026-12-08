@@ -34,13 +34,13 @@ func Extract(r io.ReadSeeker, fallbackFPS float64) (*Result, error) {
 		fps = fallbackFPS
 	}
 
-	offset, size, err := findMdat(r)
+	start, end, err := findMdat(r)
 	if err != nil {
 		return nil, fmt.Errorf("sei: find mdat: %w", err)
 	}
 
 	var samples []*pb.SeiMetadata
-	if err := iterNALs(r, offset, size, func(nal []byte) {
+	if err := iterNALs(r, start, end, func(nal []byte) {
 		payload := extractProtoPayload(nal)
 		if payload == nil {
 			return
@@ -66,13 +66,13 @@ func Extract(r io.ReadSeeker, fallbackFPS float64) (*Result, error) {
 // NAL with a valid protobuf payload.  It returns early on the first match, so
 // it is cheap to call on non-representative camera files.
 func Probe(r io.ReadSeeker) (bool, error) {
-	offset, size, err := findMdat(r)
+	start, end, err := findMdat(r)
 	if err != nil {
 		return false, fmt.Errorf("sei: probe find mdat: %w", err)
 	}
 
 	found := false
-	if err := iterNALs(r, offset, size, func(nal []byte) {
+	if err := iterNALs(r, start, end, func(nal []byte) {
 		if found {
 			return
 		}
@@ -90,13 +90,21 @@ func Probe(r io.ReadSeeker) (bool, error) {
 	return found, nil
 }
 
-// findMdat returns the byte offset and byte size of the mdat payload.
-// size==0 means "extends to EOF" (consistent with the Python reference).
-func findMdat(r io.ReadSeeker) (offset, size int64, err error) {
-	if _, err := r.Seek(0, io.SeekStart); err != nil {
+// maxSEINALSize caps the SEI NAL units read into memory. Tesla's SEI payloads
+// are a few hundred bytes; anything larger is corrupt or hostile and is skipped
+// rather than allocated.
+const maxSEINALSize = 1 << 20
+
+// findMdat returns the absolute byte range [start, end) of the mdat payload.
+// An mdat whose size field is 0 ("extends to EOF") ends at the end of the file.
+// The range is always clamped to the file size.
+func findMdat(r io.ReadSeeker) (start, end int64, err error) {
+	fileSize, err := seekerSize(r)
+	if err != nil {
 		return 0, 0, err
 	}
-	for {
+	var pos int64
+	for pos+8 <= fileSize {
 		var hdr [8]byte
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			return 0, 0, fmt.Errorf("mdat atom not found")
@@ -113,58 +121,57 @@ func findMdat(r io.ReadSeeker) (offset, size int64, err error) {
 			if _, err := io.ReadFull(r, ext[:]); err != nil {
 				return 0, 0, fmt.Errorf("truncated extended atom size")
 			}
-			atomSize = int64(binary.BigEndian.Uint64(ext[:])) //nolint:gosec // G115: file-size bounds checked by caller
+			atomSize = int64(binary.BigEndian.Uint64(ext[:])) //nolint:gosec // G115: negative or oversized values rejected below
 			headerSize = 16
 		case 0:
-			atomSize = 0 // extends to EOF
+			atomSize = fileSize - pos // extends to EOF
 		default:
 			atomSize = int64(size32)
-		}
-
-		if typ == boxName("mdat") {
-			payloadSize := int64(0)
-			if atomSize != 0 {
-				payloadSize = atomSize - headerSize
-			}
-			pos, err := r.Seek(0, io.SeekCurrent)
-			if err != nil {
-				return 0, 0, err
-			}
-			return pos, payloadSize, nil
-		}
-
-		if atomSize == 0 {
-			return 0, 0, fmt.Errorf("mdat atom not found")
 		}
 		if atomSize < headerSize {
 			return 0, 0, fmt.Errorf("invalid MP4 atom size %d", atomSize)
 		}
-		if _, err := r.Seek(atomSize-headerSize, io.SeekCurrent); err != nil {
+		// Truncated files are common (recording cut off); clamp rather than reject.
+		atomEnd := pos + min(atomSize, fileSize-pos)
+
+		if typ == boxName("mdat") {
+			return pos + headerSize, atomEnd, nil
+		}
+		pos = atomEnd
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return 0, 0, err
 		}
 	}
+	return 0, 0, fmt.Errorf("mdat atom not found")
 }
 
-// iterNALs walks the length-prefixed NALs in the mdat payload and calls fn for
-// each NAL that is type 6 (SEI) subtype 5 (user-data-unregistered).
-func iterNALs(r io.ReadSeeker, offset, size int64, fn func([]byte)) error {
-	if _, err := r.Seek(offset, io.SeekStart); err != nil {
+// iterNALs walks the length-prefixed NALs in the mdat payload [start, end) and
+// calls fn for each NAL that is type 6 (SEI) subtype 5
+// (user-data-unregistered). A NAL whose length runs past end stops the walk:
+// the file is truncated or the length is garbage, and either way nothing after
+// it can be trusted.
+func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte)) error {
+	if _, err := r.Seek(start, io.SeekStart); err != nil {
 		return err
 	}
-	var consumed int64
-	for size == 0 || consumed < size {
+	pos := start
+	for pos+4 <= end {
 		var lenBuf [4]byte
 		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
-			break // EOF or short read — normal end of mdat
+			break // short read — treat as the end of mdat
 		}
 		nalSize := int64(binary.BigEndian.Uint32(lenBuf[:]))
-		consumed += 4
+		pos += 4
+		if nalSize > end-pos {
+			break
+		}
+		next := pos + nalSize
 
-		if nalSize < 2 {
-			if _, err := r.Seek(nalSize, io.SeekCurrent); err != nil {
+		if nalSize < 2 || nalSize > maxSEINALSize {
+			if _, err := r.Seek(next, io.SeekStart); err != nil {
 				return err
 			}
-			consumed += nalSize
+			pos = next
 			continue
 		}
 
@@ -174,22 +181,19 @@ func iterNALs(r io.ReadSeeker, offset, size int64, fn func([]byte)) error {
 		}
 		if (first2[0]&0x1F) != 6 || first2[1] != 5 {
 			// not SEI user-data-unregistered — skip
-			if _, err := r.Seek(nalSize-2, io.SeekCurrent); err != nil {
+			if _, err := r.Seek(next, io.SeekStart); err != nil {
 				return err
 			}
-			consumed += nalSize
+			pos = next
 			continue
 		}
 
-		rest := make([]byte, nalSize-2)
-		if _, err := io.ReadFull(r, rest); err != nil {
+		nal := make([]byte, nalSize)
+		nal[0], nal[1] = first2[0], first2[1]
+		if _, err := io.ReadFull(r, nal[2:]); err != nil {
 			break
 		}
-		nal := make([]byte, nalSize)
-		nal[0] = first2[0]
-		nal[1] = first2[1]
-		copy(nal[2:], rest)
-		consumed += nalSize
+		pos = next
 		fn(nal)
 	}
 	return nil
