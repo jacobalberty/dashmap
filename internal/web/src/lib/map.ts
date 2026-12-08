@@ -1,14 +1,14 @@
 import * as maplibregl from 'maplibre-gl'
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import { Protocol } from 'pmtiles'
 import { layers as basemapLayers, namedFlavor } from '@protomaps/basemaps'
 import type { StyleSpecification } from 'maplibre-gl'
 
-// maplibre-gl >= 6.21 loads its worker from `./maplibre-gl-worker.mjs`
-// relative to its own module URL. Once Vite bundles maplibre into
-// assets/index-*.js that file is never emitted, so the request falls through
-// to the SPA index.html and the worker fails to load. Have Vite emit the
-// worker as an asset and point maplibre at it explicitly.
+// By default maplibre-gl loads its worker from `./maplibre-gl-worker.mjs`
+// next to its own module, which does not exist once Vite has bundled maplibre
+// into assets/index-*.js. This is maplibre's documented Vite setup: `?worker&url`
+// has Vite build the worker as its own hashed asset, and setWorkerUrl points
+// maplibre at it. See https://maplibre.org/maplibre-gl-js/docs/ (ESM > Vite).
 maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
 let protocolRegistered = false
