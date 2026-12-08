@@ -17,3 +17,6 @@ internal/web/node_modules/
 
 # Local-only planning notes
 /followups/
+
+# Default dev footage mount (compose.yaml)
+/footage/
