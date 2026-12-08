@@ -30,23 +30,24 @@ const monthLabel = computed(() => {
   return `${months[ym.month - 1]} ${ym.year}`
 })
 
-// First-click pending state (before the range is finalised).
-const pending = computed(() => {
-  if (store.rangeFrom && !store.rangeTo) return store.rangeFrom
-  return null
-})
+// First-click pending state (before the range is finalised). While a new range
+// is being picked, the calendar shows only that; the applied range stays
+// loaded in the map and list until the second click.
+const pending = computed(() => store.pendingStart)
+const committed = computed(() =>
+  !pending.value && store.rangeFrom && store.rangeTo ? { from: store.rangeFrom, to: store.rangeTo } : null,
+)
 
 function isRangeStart(d: Temporal.PlainDate): boolean {
-  return !!store.rangeFrom && Temporal.PlainDate.compare(d, store.rangeFrom) === 0
+  return !!committed.value && Temporal.PlainDate.compare(d, committed.value.from) === 0
 }
 
 function isRangeEnd(d: Temporal.PlainDate): boolean {
-  return !!store.rangeTo && Temporal.PlainDate.compare(d, store.rangeTo) === 0
+  return !!committed.value && Temporal.PlainDate.compare(d, committed.value.to) === 0
 }
 
 function isInRange(d: Temporal.PlainDate): boolean {
-  if (!store.rangeFrom || !store.rangeTo) return false
-  return inRange(d, store.rangeFrom, store.rangeTo)
+  return !!committed.value && inRange(d, committed.value.from, committed.value.to)
 }
 
 function isDisabled(d: Temporal.PlainDate): boolean {
@@ -65,12 +66,7 @@ function cellClass(d: Temporal.PlainDate | null): string[] {
   if (isRangeStart(d)) classes.push('range-start')
   if (isRangeEnd(d)) classes.push('range-end')
   if (isDisabled(d)) classes.push('disabled')
-  if (
-    store.rangeFrom &&
-    !store.rangeTo &&
-    Temporal.PlainDate.compare(d, store.rangeFrom) === 0
-  )
-    classes.push('first-click')
+  if (pending.value && Temporal.PlainDate.compare(d, pending.value) === 0) classes.push('first-click')
   return classes
 }
 
@@ -84,15 +80,14 @@ function tooltip(d: Temporal.PlainDate | null): string {
 function onCellClick(d: Temporal.PlainDate | null) {
   if (!d || isDisabled(d)) return
 
-  if (!store.rangeFrom || (store.rangeFrom && store.rangeTo)) {
+  if (!pending.value) {
     // Start a new selection.
-    store.rangeFrom = d
-    store.rangeTo = null
+    store.beginRange(d)
     return
   }
 
   // Second click — complete the range.
-  let from = store.rangeFrom
+  let from = pending.value
   let to = d
   if (Temporal.PlainDate.compare(to, from) < 0) {
     ;[from, to] = [to, from]
@@ -141,8 +136,8 @@ function nextMonth() {
       <span class="leg-item"><span class="leg-swatch density-low" />low</span>
       <span class="leg-item"><span class="leg-swatch density-mid" />mid</span>
       <span class="leg-item"><span class="leg-swatch density-high" />high</span>
-      <span v-if="!store.rangeFrom" class="leg-hint">click a start day</span>
-      <span v-else-if="!store.rangeTo" class="leg-hint">click an end day (max {{ MAX_RANGE_DAYS }}d)</span>
+      <span v-if="pending" class="leg-hint">click an end day (max {{ MAX_RANGE_DAYS }}d)</span>
+      <span v-else-if="!store.rangeFrom" class="leg-hint">click a start day</span>
     </div>
   </div>
 </template>

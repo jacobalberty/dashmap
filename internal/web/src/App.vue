@@ -1,16 +1,32 @@
 <script setup lang="ts">
-import { onMounted, computed } from 'vue'
+import { onMounted, onUnmounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
 
 const store = useBrowseStore()
 const router = useRouter()
 
+// Live status refreshes every minute while the tab is visible, and right away
+// when it becomes visible again.
+const STATUS_POLL_MS = 60_000
+let statusTimer: ReturnType<typeof setInterval> | undefined
+
+function onVisibility() {
+  if (document.visibilityState === 'visible') store.loadStatus()
+}
+
 onMounted(async () => {
   await store.loadCars()
   store.loadStatus()
-  // Refresh live status every 60s.
-  setInterval(() => store.loadStatus(), 60_000)
+  statusTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') store.loadStatus()
+  }, STATUS_POLL_MS)
+  document.addEventListener('visibilitychange', onVisibility)
+})
+
+onUnmounted(() => {
+  clearInterval(statusTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
 })
 
 const carLabel = computed(() => {
@@ -21,9 +37,9 @@ const carLabel = computed(() => {
 function onCarChange(e: Event) {
   const key = (e.target as HTMLSelectElement).value
   store.setCar(key)
-  // Sync URL
+  // Sync URL without adding a history entry (the browse view does the same).
   const q = { ...router.currentRoute.value.query, car: key }
-  router.push({ query: q })
+  router.replace({ query: q })
 }
 </script>
 

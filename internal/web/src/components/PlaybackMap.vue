@@ -157,11 +157,15 @@ function addLayers(map: maplibregl.Map) {
   function onDragMove(e: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) {
     emit('scrub', lngLatOf(e))
   }
-  function onMouseUp(e: maplibregl.MapMouseEvent) {
+  // Listens on window, not the map: a drag released outside the map canvas
+  // must still end the scrub (and resume playback).
+  function onMouseUp(e: MouseEvent) {
     dragging = false
     canvas.style.cursor = ''
     map.off('mousemove', onDragMove)
-    emit('seek', lngLatOf(e))
+    const rect = canvas.getBoundingClientRect()
+    const ll = map.unproject([e.clientX - rect.left, e.clientY - rect.top])
+    emit('seek', { lng: ll.lng, lat: ll.lat })
   }
   function onTouchEnd(e: maplibregl.MapTouchEvent) {
     dragging = false
@@ -173,7 +177,7 @@ function addLayers(map: maplibregl.Map) {
     dragging = true
     canvas.style.cursor = 'grabbing'
     map.on('mousemove', onDragMove)
-    map.once('mouseup', onMouseUp)
+    window.addEventListener('mouseup', onMouseUp, { once: true })
   }
   function startTouchDrag(e: maplibregl.MapTouchEvent) {
     if (e.points.length !== 1) return // let pinch-zoom through

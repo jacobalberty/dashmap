@@ -34,15 +34,26 @@ interface Prefs {
   speedUnit: 'mph' | 'kmh'
 }
 
+const DEFAULT_PREFS: Prefs = { autoplayNext: true, showHud: true, mapExpanded: true, rate: 1, speedUnit: 'mph' }
+
+// Stored prefs come from localStorage, which anything (an older version, a
+// hand edit) may have written: each field is kept only if it has the right
+// shape, so a bad value can't reach the video rate or the HUD.
 function loadPrefs(): Prefs {
+  const prefs = { ...DEFAULT_PREFS }
+  let stored: Record<string, unknown> = {}
   try {
-    const raw = localStorage.getItem('dashmap-playback-prefs')
-    return raw
-      ? { autoplayNext: true, showHud: true, mapExpanded: true, rate: 1, speedUnit: 'mph', ...JSON.parse(raw) }
-      : { autoplayNext: true, showHud: true, mapExpanded: true, rate: 1, speedUnit: 'mph' }
+    const parsed: unknown = JSON.parse(localStorage.getItem('dashmap-playback-prefs') ?? '{}')
+    if (parsed && typeof parsed === 'object') stored = parsed as Record<string, unknown>
   } catch {
-    return { autoplayNext: true, showHud: true, mapExpanded: true, rate: 1, speedUnit: 'mph' }
+    return prefs
   }
+  for (const key of ['autoplayNext', 'showHud', 'mapExpanded'] as const) {
+    if (typeof stored[key] === 'boolean') prefs[key] = stored[key]
+  }
+  if (typeof stored.rate === 'number' && stored.rate >= 0.25 && stored.rate <= 16) prefs.rate = stored.rate
+  if (stored.speedUnit === 'mph' || stored.speedUnit === 'kmh') prefs.speedUnit = stored.speedUnit
+  return prefs
 }
 
 const prefs = ref<Prefs>(loadPrefs())
@@ -143,6 +154,8 @@ watch(sync.playing, (nowPlaying, wasPlaying) => {
 function onKeyDown(e: KeyboardEvent) {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
   if (e.target instanceof HTMLTextAreaElement) return
+  // Leave browser and OS shortcuts (Ctrl+N, Cmd+M, Alt+Left, ...) alone.
+  if (e.ctrlKey || e.metaKey || e.altKey) return
 
   switch (e.key) {
     case ' ':

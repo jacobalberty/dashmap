@@ -31,6 +31,9 @@ export const useBrowseStore = defineStore('browse', () => {
   // ── active range ────────────────────────────────────────────────────────────
   const rangeFrom = ref<Temporal.PlainDate | null>(null)
   const rangeTo = ref<Temporal.PlainDate | null>(null)
+  // First day of a range being picked in the calendar. The current range
+  // stays loaded (map and list) until the second click applies the new one.
+  const pendingStart = ref<Temporal.PlainDate | null>(null)
 
   // ── map data ────────────────────────────────────────────────────────────────
   const markers = ref<ClipMarker[]>([])
@@ -100,7 +103,12 @@ export const useBrowseStore = defineStore('browse', () => {
     }
   }
 
+  function beginRange(day: Temporal.PlainDate) {
+    pendingStart.value = day
+  }
+
   async function applyRange(from: Temporal.PlainDate, to: Temporal.PlainDate) {
+    pendingStart.value = null
     rangeFrom.value = from
     rangeTo.value = to
     selectedClipId.value = null
@@ -201,6 +209,7 @@ export const useBrowseStore = defineStore('browse', () => {
     calendarLoading,
     rangeFrom,
     rangeTo,
+    pendingStart,
     markers,
     markersCapped,
     trackRuns,
@@ -221,6 +230,7 @@ export const useBrowseStore = defineStore('browse', () => {
     loadCalendar,
     applyRange,
     loadMoreClips,
+    beginRange,
     selectClip,
     setCar,
     loadStatus,
