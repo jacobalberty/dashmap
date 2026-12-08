@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/query"
@@ -30,6 +31,10 @@ type Querier interface {
 	EventThumbRelPath(ctx context.Context, eventID int64) (string, error)
 	Status(ctx context.Context, carID int64, key string, liveWindow time.Duration) (*query.Status, error)
 }
+
+// sqlstateInvalidParameterValue is what Postgres returns for an unknown time
+// zone name.
+const sqlstateInvalidParameterValue = "22023"
 
 var validKinds = map[string]bool{"recent": true, "saved": true, "sentry": true}
 
@@ -78,15 +83,22 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// tz is applied by Postgres, whose zone database is not Go's: "Local" loads
+	// in Go but not in Postgres, so it is rejected here, and any zone Postgres
+	// still rejects (SQLSTATE 22023) is a 400 rather than a database error.
 	tz := q.Get("tz")
 	if tz == "" {
 		tz = "UTC"
-	} else if _, err := time.LoadLocation(tz); err != nil {
+	} else if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
 		writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid tz: "+tz)
 		return
 	}
 	days, err := s.deps.Querier.Calendar(r.Context(), carID, from, to, tz)
 	if err != nil {
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlstateInvalidParameterValue {
+			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid tz: "+tz)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}
@@ -221,6 +233,10 @@ func (s *Server) handleClipTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	pts, err := s.deps.Querier.ClipTrack(r.Context(), id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, codeNotFound, "clip not found")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}

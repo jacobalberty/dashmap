@@ -210,6 +210,9 @@ func TestQueryReadLayer(t *testing.T) {
 	if _, err := s.ClipDetail(ctx, 999999999); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("ClipDetail(missing) err = %v, want ErrNoRows", err)
 	}
+	if _, err := s.ClipTrack(ctx, 999999999); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("ClipTrack(missing) err = %v, want ErrNoRows", err)
+	}
 
 	// Segment path + zip.
 	rel, err := s.SegmentRelPath(ctx, frontSeg)

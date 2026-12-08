@@ -469,7 +469,8 @@ func (s *Store) ClipZip(ctx context.Context, clipID int64) (*ClipZipInfo, error)
 }
 
 // ClipTrack returns all telemetry points for a clip in ascending time order.
-// Returns an empty slice (not an error) when the clip has no SEI data.
+// Returns an empty slice (not an error) when the clip has no SEI data, and
+// pgx.ErrNoRows when the clip does not exist.
 func (s *Store) ClipTrack(ctx context.Context, clipID int64) ([]ClipTrackPoint, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT ts, lat, lon, speed_mps, heading_deg, gear, autopilot,
@@ -493,7 +494,19 @@ func (s *Store) ClipTrack(ctx context.Context, clipID int64) ([]ClipTrackPoint, 
 		}
 		pts = append(pts, p)
 	}
-	return pts, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(pts) == 0 {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM clips WHERE id = $1)`, clipID).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, pgx.ErrNoRows
+		}
+	}
+	return pts, nil
 }
 
 // EventThumbRelPath returns the thumb path for an event, or pgx.ErrNoRows when

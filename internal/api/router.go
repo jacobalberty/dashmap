@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 )
 
 func (s *Server) routes() http.Handler {
@@ -43,12 +45,19 @@ func (s *Server) handleLivez(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// readyzTimeout bounds the database ping, so a hung database makes /readyz
+// fail fast instead of hanging the probe.
+const readyzTimeout = 2 * time.Second
+
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
-	if err := s.deps.Pinger.Ping(r.Context()); err != nil {
-		http.Error(w, `{"status":"unavailable"}`, http.StatusServiceUnavailable)
+	ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+	defer cancel()
+	w.Header().Set("Content-Type", "application/json")
+	if err := s.deps.Pinger.Ping(ctx); err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 

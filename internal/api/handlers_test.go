@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/media"
@@ -32,6 +33,8 @@ type stubQuerier struct {
 	detail       *query.ClipDetail
 	detailErr    error
 	clipTrack    []query.ClipTrackPoint
+	clipTrackErr error
+	calendarErr  error
 	segRel       string
 	segErr       error
 	thumbRel     string
@@ -44,7 +47,7 @@ type stubQuerier struct {
 func (s *stubQuerier) CarIDByKey(context.Context, string) (int64, error) { return s.carID, s.carErr }
 func (s *stubQuerier) ListCars(context.Context) ([]query.Car, error)     { return s.cars, nil }
 func (s *stubQuerier) Calendar(context.Context, int64, time.Time, time.Time, string) ([]query.CalendarDay, error) {
-	return []query.CalendarDay{}, nil
+	return []query.CalendarDay{}, s.calendarErr
 }
 func (s *stubQuerier) ListClips(context.Context, int64, time.Time, time.Time, []string, int, int) ([]query.ClipListItem, bool, error) {
 	return s.clips, s.clipsMore, nil
@@ -60,6 +63,9 @@ func (s *stubQuerier) ClipDetail(context.Context, int64) (*query.ClipDetail, err
 	return s.detail, s.detailErr
 }
 func (s *stubQuerier) ClipTrack(context.Context, int64) ([]query.ClipTrackPoint, error) {
+	if s.clipTrackErr != nil {
+		return nil, s.clipTrackErr
+	}
 	if s.clipTrack == nil {
 		return []query.ClipTrackPoint{}, nil
 	}
@@ -449,5 +455,24 @@ func TestHandleTrack(t *testing.T) {
 
 	if rec := do(srv, http.MethodGet, "/api/track?from=2026-01-02&to=2026-01-01"); rec.Code != http.StatusBadRequest {
 		t.Errorf("reversed range status = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleCalendarTimeZones(t *testing.T) {
+	q := &stubQuerier{carID: 1}
+	srv := testServer(t, q, nil)
+	if rec := do(srv, http.MethodGet, "/api/calendar?tz=Local"); rec.Code != http.StatusBadRequest {
+		t.Errorf("tz=Local: status %d, want 400 (Postgres has no Local zone)", rec.Code)
+	}
+	q.calendarErr = &pgconn.PgError{Code: "22023", Message: `time zone "X" not recognized`}
+	if rec := do(srv, http.MethodGet, "/api/calendar?tz=UTC"); rec.Code != http.StatusBadRequest {
+		t.Errorf("zone rejected by Postgres: status %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleClipTrackMissingClip(t *testing.T) {
+	srv := testServer(t, &stubQuerier{clipTrackErr: pgx.ErrNoRows}, nil)
+	if rec := do(srv, http.MethodGet, "/api/clips/42/track"); rec.Code != http.StatusNotFound {
+		t.Errorf("status %d, want 404", rec.Code)
 	}
 }
