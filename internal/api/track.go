@@ -54,24 +54,37 @@ func countPoints(runs [][]query.TrackPoint) int {
 
 // douglasPeucker simplifies a polyline keeping points whose perpendicular
 // distance (in metres) from the reduced line exceeds toleranceM. Endpoints are
-// always kept.
+// always kept. It uses an explicit stack rather than recursion, so a long
+// zig-zag run cannot recurse once per point.
 func douglasPeucker(pts []query.TrackPoint, toleranceM float64) []query.TrackPoint {
 	if len(pts) < 3 || toleranceM <= 0 {
 		return pts
 	}
-	first, last := 0, len(pts)-1
-	maxD, idx := 0.0, 0
-	for i := first + 1; i < last; i++ {
-		if d := perpDistM(pts[i], pts[first], pts[last]); d > maxD {
-			maxD, idx = d, i
+	keep := make([]bool, len(pts))
+	keep[0], keep[len(pts)-1] = true, true
+	type span struct{ first, last int }
+	stack := []span{{0, len(pts) - 1}}
+	for len(stack) > 0 {
+		sp := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		maxD, idx := 0.0, 0
+		for i := sp.first + 1; i < sp.last; i++ {
+			if d := perpDistM(pts[i], pts[sp.first], pts[sp.last]); d > maxD {
+				maxD, idx = d, i
+			}
+		}
+		if maxD > toleranceM {
+			keep[idx] = true
+			stack = append(stack, span{sp.first, idx}, span{idx, sp.last})
 		}
 	}
-	if maxD > toleranceM {
-		left := douglasPeucker(pts[:idx+1], toleranceM)
-		right := douglasPeucker(pts[idx:], toleranceM)
-		return append(left[:len(left)-1], right...)
+	out := make([]query.TrackPoint, 0, len(pts)/4+2)
+	for i, k := range keep {
+		if k {
+			out = append(out, pts[i])
+		}
 	}
-	return []query.TrackPoint{pts[first], pts[last]}
+	return out
 }
 
 // perpDistM is the perpendicular distance from p to the line a→b in metres,

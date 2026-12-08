@@ -175,9 +175,19 @@ func TestQueryReadLayer(t *testing.T) {
 	}
 
 	// Track.
-	pts, err := s.Track(ctx, carID, from, to)
-	if err != nil || len(pts) != 5 {
-		t.Fatalf("Track = %d,%v want 5", len(pts), err)
+	pts, sampled, err := s.Track(ctx, carID, from, to, 100)
+	if err != nil || len(pts) != 5 || sampled {
+		t.Fatalf("Track = %d,%v,%v want 5,false", len(pts), sampled, err)
+	}
+	// Over the row cap, Track samples one point per time bucket instead.
+	pts, sampled, err = s.Track(ctx, carID, from, to, 2)
+	if err != nil || !sampled || len(pts) == 0 || len(pts) > 5 {
+		t.Fatalf("Track(maxRows=2) = %d,%v,%v want sampled", len(pts), sampled, err)
+	}
+	for i := 1; i < len(pts); i++ {
+		if pts[i].TS.Before(pts[i-1].TS) {
+			t.Fatalf("sampled track not in time order at %d", i)
+		}
 	}
 
 	// Clip detail.

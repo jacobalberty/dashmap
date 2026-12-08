@@ -36,6 +36,7 @@ type Config struct {
 	TrackGap          time.Duration // gap that starts a new track run
 	TrackSimplifyM    float64       // Douglas–Peucker tolerance, metres
 	TrackMaxPoints    int           // hard cap on /api/track points
+	TrackMaxRows      int           // most track points /api/track loads before sampling
 	ClipMarkersMax    int           // hard cap on /api/clip-markers rows
 	ClipsDefaultLimit int           // default /api/clips page size
 	ClipsMaxLimit     int           // max /api/clips page size
@@ -116,6 +117,10 @@ func Load() (*Config, error) {
 	c.TrackSimplifyM = simplify
 
 	c.TrackMaxPoints, err = getEnvPositiveInt("TRACK_MAX_POINTS", 10000)
+	if err != nil {
+		return nil, err
+	}
+	c.TrackMaxRows, err = getEnvPositiveInt("TRACK_MAX_ROWS", 250000)
 	if err != nil {
 		return nil, err
 	}

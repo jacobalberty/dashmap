@@ -327,16 +327,34 @@ func (s *Store) ClipMarkers(ctx context.Context, carID int64, from, to time.Time
 	return markers, capped, nil
 }
 
-// Track returns all GPS points in [from, to) ordered by time. track_points only
-// exist for driving clips with SEI, so the volume is modest; run-splitting and
-// simplification happen in the API layer.
-func (s *Store) Track(ctx context.Context, carID int64, from, to time.Time) ([]TrackPoint, error) {
-	rows, err := s.pool.Query(ctx, `
+// Track returns the GPS points in [from, to) ordered by time, reading at most
+// maxRows of them. When the range holds more, it instead returns one point per
+// equal-width time bucket (about maxRows in total) and sampled=true, so a wide
+// range costs the API bounded memory however much driving it covers.
+// Run-splitting and simplification happen in the API layer.
+func (s *Store) Track(ctx context.Context, carID int64, from, to time.Time, maxRows int) (pts []TrackPoint, sampled bool, err error) {
+	pts, err = s.scanTrack(ctx, `
 		SELECT ts, lat, lon, clip_id
 		FROM track_points
 		WHERE car_id = $1 AND ts >= $2 AND ts < $3
-		ORDER BY ts ASC`,
-		carID, from, to)
+		ORDER BY ts ASC
+		LIMIT $4`,
+		carID, from, to, maxRows+1)
+	if err != nil || len(pts) <= maxRows {
+		return pts, false, err
+	}
+	bucketS := max(to.Sub(from).Seconds()/float64(maxRows), 1)
+	pts, err = s.scanTrack(ctx, `
+		SELECT DISTINCT ON (floor(extract(epoch FROM ts) / $4)) ts, lat, lon, clip_id
+		FROM track_points
+		WHERE car_id = $1 AND ts >= $2 AND ts < $3
+		ORDER BY floor(extract(epoch FROM ts) / $4), ts`,
+		carID, from, to, bucketS)
+	return pts, true, err
+}
+
+func (s *Store) scanTrack(ctx context.Context, sql string, args ...any) ([]TrackPoint, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -22,7 +22,7 @@ type Querier interface {
 	Calendar(ctx context.Context, carID int64, from, to time.Time, tz string) ([]query.CalendarDay, error)
 	ListClips(ctx context.Context, carID int64, from, to time.Time, kinds []string, limit, offset int) ([]query.ClipListItem, bool, error)
 	ClipMarkers(ctx context.Context, carID int64, from, to time.Time, max int) ([]query.ClipMarker, bool, error)
-	Track(ctx context.Context, carID int64, from, to time.Time) ([]query.TrackPoint, error)
+	Track(ctx context.Context, carID int64, from, to time.Time, maxRows int) ([]query.TrackPoint, bool, error)
 	ClipDetail(ctx context.Context, clipID int64) (*query.ClipDetail, error)
 	ClipTrack(ctx context.Context, clipID int64) ([]query.ClipTrackPoint, error)
 	SegmentRelPath(ctx context.Context, segmentID int64) (string, error)
@@ -179,14 +179,15 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
 		return
 	}
-	pts, err := s.deps.Querier.Track(r.Context(), carID, from, to)
+	pts, sampled, err := s.deps.Querier.Track(r.Context(), carID, from, to, s.deps.Cfg.TrackMaxRows)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}
 	runs, returned := buildTrackRuns(pts, s.deps.Cfg.TrackGap, s.deps.Cfg.TrackSimplifyM, s.deps.Cfg.TrackMaxPoints)
 	meta := map[string]any{
-		"simplified": returned < len(pts),
+		"simplified": sampled || returned < len(pts),
+		"sampled":    sampled,
 		"runs":       len(runs),
 		"returned":   returned,
 		"total":      len(pts),

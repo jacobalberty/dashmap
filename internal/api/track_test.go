@@ -76,3 +76,21 @@ func TestBuildTrackRunsEmpty(t *testing.T) {
 		t.Fatalf("got %d runs / %d returned, want 0/0", len(runs), returned)
 	}
 }
+
+// A zig-zag run where every point is significant is the worst case for the
+// split order; the iterative version must still keep every point.
+func TestDouglasPeucker_LongZigZag(t *testing.T) {
+	const n = 2000
+	pts := make([]query.TrackPoint, n)
+	for i := range pts {
+		lat := 30.0
+		if i%2 == 1 {
+			lat += 0.001 // ~110 m off the line
+		}
+		pts[i] = query.TrackPoint{Lat: lat, Lon: -91 + float64(i)*0.001}
+	}
+	out := douglasPeucker(pts, 5)
+	if len(out) != n {
+		t.Fatalf("kept %d of %d points, want all", len(out), n)
+	}
+}

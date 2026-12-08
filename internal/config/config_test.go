@@ -10,7 +10,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Clear relevant env vars so defaults apply.
 	for _, k := range []string{
 		"HTTP_ADDR", "DATABASE_URL", "VIDEO_ROOT", "DEFAULT_FPS", "SCAN_INTERVAL", "WATCH", "WATCH_DEBOUNCE", "LOG_LEVEL", "LOG_FORMAT", "AUTO_MIGRATE",
-		"ZIP_COMPRESSION", "TRACK_GAP", "TRACK_SIMPLIFY_M", "TRACK_MAX_POINTS", "CLIP_MARKERS_MAX", "CLIPS_DEFAULT_LIMIT", "CLIPS_MAX_LIMIT",
+		"ZIP_COMPRESSION", "TRACK_GAP", "TRACK_SIMPLIFY_M", "TRACK_MAX_POINTS", "TRACK_MAX_ROWS", "CLIP_MARKERS_MAX", "CLIPS_DEFAULT_LIMIT", "CLIPS_MAX_LIMIT",
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -55,6 +55,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.TrackMaxPoints != 10000 {
 		t.Errorf("TrackMaxPoints = %d, want 10000", c.TrackMaxPoints)
+	}
+	if c.TrackMaxRows != 250000 {
+		t.Errorf("TrackMaxRows = %d, want 250000", c.TrackMaxRows)
 	}
 	if c.ClipMarkersMax != 10000 {
 		t.Errorf("ClipMarkersMax = %d, want 10000", c.ClipMarkersMax)

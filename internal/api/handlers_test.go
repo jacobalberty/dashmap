@@ -19,23 +19,25 @@ import (
 
 // stubQuerier is a controllable Querier for handler tests.
 type stubQuerier struct {
-	carID      int64
-	carErr     error
-	cars       []query.Car
-	clips      []query.ClipListItem
-	clipsMore  bool
-	markers    []query.ClipMarker
-	track      []query.TrackPoint
-	detail     *query.ClipDetail
-	detailErr  error
-	clipTrack  []query.ClipTrackPoint
-	segRel     string
-	segErr     error
-	thumbRel   string
-	thumbErr   error
-	zip        *query.ClipZipInfo
-	zipErr     error
-	status     *query.Status
+	carID        int64
+	carErr       error
+	cars         []query.Car
+	clips        []query.ClipListItem
+	clipsMore    bool
+	markers      []query.ClipMarker
+	track        []query.TrackPoint
+	trackSampled bool
+	trackMaxRows int
+	detail       *query.ClipDetail
+	detailErr    error
+	clipTrack    []query.ClipTrackPoint
+	segRel       string
+	segErr       error
+	thumbRel     string
+	thumbErr     error
+	zip          *query.ClipZipInfo
+	zipErr       error
+	status       *query.Status
 }
 
 func (s *stubQuerier) CarIDByKey(context.Context, string) (int64, error) { return s.carID, s.carErr }
@@ -49,8 +51,9 @@ func (s *stubQuerier) ListClips(context.Context, int64, time.Time, time.Time, []
 func (s *stubQuerier) ClipMarkers(context.Context, int64, time.Time, time.Time, int) ([]query.ClipMarker, bool, error) {
 	return s.markers, false, nil
 }
-func (s *stubQuerier) Track(context.Context, int64, time.Time, time.Time) ([]query.TrackPoint, error) {
-	return s.track, nil
+func (s *stubQuerier) Track(_ context.Context, _ int64, _, _ time.Time, maxRows int) ([]query.TrackPoint, bool, error) {
+	s.trackMaxRows = maxRows
+	return s.track, s.trackSampled, nil
 }
 func (s *stubQuerier) ClipDetail(context.Context, int64) (*query.ClipDetail, error) {
 	return s.detail, s.detailErr
@@ -87,6 +90,7 @@ func testServer(t *testing.T, q Querier, res *media.Resolver) *Server {
 			TrackGap:          2 * time.Minute,
 			TrackSimplifyM:    5,
 			TrackMaxPoints:    10000,
+			TrackMaxRows:      250000,
 			ClipMarkersMax:    10000,
 			ClipsDefaultLimit: 500,
 			ClipsMaxLimit:     2000,
@@ -376,5 +380,45 @@ func TestHandleThumbMissing(t *testing.T) {
 	rec := do(srv, http.MethodGet, "/api/thumb/1")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestHandleTrack(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	q := &stubQuerier{carID: 1, track: []query.TrackPoint{
+		{TS: t0, Lat: 30, Lon: -91, ClipID: 1},
+		{TS: t0.Add(time.Second), Lat: 30.001, Lon: -91, ClipID: 1},
+	}}
+	srv := testServer(t, q, nil)
+
+	rec := do(srv, http.MethodGet, "/api/track?from=2026-01-01&to=2026-01-01")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	if q.trackMaxRows != srv.deps.Cfg.TrackMaxRows {
+		t.Errorf("Track maxRows = %d, want TrackMaxRows %d", q.trackMaxRows, srv.deps.Cfg.TrackMaxRows)
+	}
+	var env struct {
+		Data [][]query.TrackPoint `json:"data"`
+		Meta map[string]any       `json:"meta"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Data) != 1 || env.Meta["sampled"] != false || env.Meta["total"] != float64(2) {
+		t.Errorf("data=%v meta=%v", env.Data, env.Meta)
+	}
+
+	q.trackSampled = true
+	rec = do(srv, http.MethodGet, "/api/track?from=2026-01-01&to=2026-01-01")
+	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Meta["sampled"] != true || env.Meta["simplified"] != true {
+		t.Errorf("sampled meta = %v", env.Meta)
+	}
+
+	if rec := do(srv, http.MethodGet, "/api/track?from=2026-01-02&to=2026-01-01"); rec.Code != http.StatusBadRequest {
+		t.Errorf("reversed range status = %d, want 400", rec.Code)
 	}
 }
