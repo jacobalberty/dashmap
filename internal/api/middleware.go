@@ -11,13 +11,25 @@ import (
 
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
+	if !r.wroteHeader {
+		r.status = code
+		r.wroteHeader = true
+	}
 	r.ResponseWriter.WriteHeader(code)
 }
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.wroteHeader = true
+	return r.ResponseWriter.Write(b)
+}
+
+// HeaderWritten reports whether the response has started, for withRecovery.
+func (r *statusRecorder) HeaderWritten() bool { return r.wroteHeader }
 
 // contentSecurityPolicy limits what the SPA can load. MapLibre runs its worker
 // from a same-origin asset (blob: is kept for its fallback), and the basemap
@@ -51,13 +63,27 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// withRecovery turns a handler panic into a JSON 500. It must run inside
+// withLogging, whose writer tells it whether the response has started: once
+// it has (mid-stream), a 500 can no longer be sent and writing an error body
+// would corrupt the video or zip being streamed, so the connection is aborted
+// instead. http.ErrAbortHandler is net/http's own "abort quietly" signal and is
+// passed through untouched.
 func withRecovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if rec := recover(); rec != nil {
-				slog.Error("panic recovered", "panic", rec, "stack", string(debug.Stack()))
-				http.Error(w, "internal server error", http.StatusInternalServerError)
+			rec := recover()
+			if rec == nil {
+				return
 			}
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			slog.Error("panic recovered", "panic", rec, "stack", string(debug.Stack()))
+			if hw, ok := w.(interface{ HeaderWritten() bool }); ok && hw.HeaderWritten() {
+				panic(http.ErrAbortHandler)
+			}
+			writeErr(w, http.StatusInternalServerError, codeInternal, "internal server error")
 		}()
 		next.ServeHTTP(w, r)
 	})

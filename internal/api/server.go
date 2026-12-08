@@ -40,7 +40,7 @@ func NewServer(addr string, deps Deps) *Server {
 	s.cancelRequests = cancel
 	s.srv = &http.Server{
 		Addr:              addr,
-		Handler:           chain(s.routes(), withRecovery, withLogging, withSecurityHeaders),
+		Handler:           chain(s.routes(), withLogging, withRecovery, withSecurityHeaders),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return base },
