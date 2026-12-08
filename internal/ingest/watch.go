@@ -33,6 +33,10 @@ var (
 
 var errWatcherClosed = errors.New("file watcher closed")
 
+// errNeedsRebuild means the watcher's idea of the tree's paths may be stale (a
+// watched directory moved, or events were dropped), so it must be rebuilt.
+var errNeedsRebuild = errors.New("watched directory moved")
+
 // layoutDirs are the TeslaCam directories footage lands in.
 var layoutDirs = map[string]ClipKind{
 	"RecentClips": KindRecent,
@@ -195,13 +199,20 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 	if ev.Name == tw.videoRoot && (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) {
 		return false, fmt.Errorf("%s was removed or renamed", tw.videoRoot)
 	}
-	// Other removals and renames away are ignored: ingest never prunes rows.
-	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
-		return false, nil
-	}
 	name := filepath.Base(ev.Name)
 	if strings.HasPrefix(name, ".") {
 		return false, nil // rsync's in-progress temp files; the final rename is a Create
+	}
+	// fsnotify keeps a moved directory's descendant watches under their old
+	// paths, even when they are added again at the new one, so their events
+	// would no longer match the tree.
+	if ev.Has(fsnotify.Rename) && tw.watchesDir(ev.Name) {
+		d.full = true
+		return true, errNeedsRebuild
+	}
+	// Other removals and renames away are ignored: ingest never prunes rows.
+	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
+		return false, nil
 	}
 
 	// A clip directory or TeslaCam appearing at the top can change the layout:
@@ -256,6 +267,39 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 	return true, nil
 }
 
+// watchesDir reports whether p is (by its place in the tree) one of the
+// directories watchAll watches below VIDEO_ROOT.
+func (tw *treeWatcher) watchesDir(p string) bool {
+	name := filepath.Base(p)
+	parent := filepath.Dir(p)
+	if parent == tw.videoRoot || parent == filepath.Join(tw.videoRoot, "TeslaCam") {
+		if _, ok := layoutDirs[name]; ok || name == "TeslaCam" {
+			return true
+		}
+	}
+	rel, err := filepath.Rel(tw.root, p)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	kind, ok := layoutDirs[parts[0]]
+	return ok && kind != KindRecent && len(parts) == 2
+}
+
+// rebuild replaces the watcher with a fresh one and watches the tree again, so
+// every watch is registered under its current path.
+func (tw *treeWatcher) rebuild() error {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	old := tw.w
+	tw.w = w
+	_ = old.Close()
+	slog.Info("ingest: rebuilding footage tree watches")
+	return tw.watchAll()
+}
+
 // watchLoop runs an initial full scan, then scans whatever changed once events
 // have been quiet for cfg.WatchDebounce (or after maxWatchDelay of continuous
 // events), plus a full rescan every cfg.ScanInterval when that is non-zero.
@@ -283,8 +327,15 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 	// Drain events on their own goroutine so a long scan never backs up the
 	// kernel's inotify queue. This goroutine owns tw's mutable state.
 	collectorCtx, stopCollector := context.WithCancel(ctx)
-	defer stopCollector()
+	collectorDone := make(chan struct{})
+	defer func() {
+		// The collector may replace tw.w, so it must be gone before the caller
+		// closes tw.
+		stopCollector()
+		<-collectorDone
+	}()
 	go func() {
+		defer close(collectorDone)
 		for {
 			select {
 			case <-collectorCtx.Done():
@@ -297,6 +348,9 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 				mu.Lock()
 				relevant, err := tw.classify(ev, pending)
 				mu.Unlock()
+				if errors.Is(err, errNeedsRebuild) {
+					err = tw.rebuild()
+				}
 				if err != nil {
 					fail(err)
 					return
@@ -313,8 +367,9 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 				slog.Warn("ingest: watch error", "err", err)
 				if errors.Is(err, fsnotify.ErrEventOverflow) {
 					// Dropped events may include new directories that still need
-					// a watch, so rebuild the watches and rescan everything.
-					if err := tw.watchAll(); err != nil {
+					// a watch, or moves that left stale paths, so rebuild the
+					// watches and rescan everything.
+					if err := tw.rebuild(); err != nil {
 						fail(err)
 						return
 					}

@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -469,5 +470,68 @@ func TestWatch_UnreadableNewFolderIsLostCoverage(t *testing.T) {
 		case <-deadline:
 			t.Fatal("no event for the new folder")
 		}
+	}
+}
+
+func TestWatch_ClassifyRenames(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips", "2026-01-02_12-00-00"))
+	mkdir(t, filepath.Join(root, "RecentClips"))
+	tw := newTestWatcher(t, root)
+
+	for _, c := range []struct {
+		path    string
+		rebuild bool
+	}{
+		{filepath.Join(root, "SavedClips", "2026-01-02_12-00-00"), true},
+		{filepath.Join(root, "SavedClips"), true},
+		{filepath.Join(root, "TeslaCam"), true},
+		{filepath.Join(root, "RecentClips", "2026-01-02_11-59-00-front.mp4"), false},
+		{filepath.Join(root, "SavedClips", "2026-01-02_12-00-00", "event.json"), false},
+		{filepath.Join(root, "SavedClips", ".tmp-dir"), false},
+	} {
+		d := newDirtySet()
+		_, err := tw.classify(fsnotify.Event{Name: c.path, Op: fsnotify.Rename}, d)
+		if got := errors.Is(err, errNeedsRebuild); got != c.rebuild {
+			t.Errorf("rename %s: rebuild = %v (err %v), want %v", c.path, got, err, c.rebuild)
+		}
+		if c.rebuild && !d.full {
+			t.Errorf("rename %s: full = false, want a full rescan", c.path)
+		}
+	}
+}
+
+// TestWatchLoop_RebuildsAfterDirectoryMove moves an existing SavedClips tree
+// into TeslaCam/ and checks that footage landing in it afterwards is still
+// reported under its new path.
+func TestWatchLoop_RebuildsAfterDirectoryMove(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips", "2026-01-02_12-00-00"))
+	f := &fakeScan{calls: make(chan *dirtySet, 20)}
+	stop := startWatchLoop(t, root, f)
+	if d := f.next(t); !d.full {
+		t.Fatalf("first scan = %s, want the initial full scan", d.scope())
+	}
+
+	mkdir(t, filepath.Join(root, "TeslaCam"))
+	if err := os.Rename(filepath.Join(root, "SavedClips"), filepath.Join(root, "TeslaCam", "SavedClips")); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for the rescan the move triggers before landing new footage.
+	for d := f.next(t); !d.full; d = f.next(t) {
+	}
+	time.Sleep(200 * time.Millisecond) // let any further layout events settle
+	for len(f.calls) > 0 {
+		<-f.calls
+	}
+
+	folder := filepath.Join(root, "TeslaCam", "SavedClips", "2026-01-02_12-00-00")
+	write(t, filepath.Join(folder, "2026-01-02_11-59-00-front.mp4"))
+	d := f.next(t)
+	if _, ok := d.events[folder]; !ok {
+		t.Fatalf("after the move: scan = %s with events %v, want %s", d.scope(), d.events, folder)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("watchLoop error = %v, want nil", err)
 	}
 }
