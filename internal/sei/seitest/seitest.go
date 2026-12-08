@@ -16,11 +16,9 @@ func Box(name string, payloads ...[]byte) []byte {
 	for _, p := range payloads {
 		payload = append(payload, p...)
 	}
-	b := make([]byte, 8+len(payload))
-	binary.BigEndian.PutUint32(b[0:4], uint32(len(b))) //nolint:gosec // test data is small
-	copy(b[4:8], name)
-	copy(b[8:], payload)
-	return b
+	b := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload))) //nolint:gosec // test data is small
+	b = append(b, name[:4]...)
+	return append(b, payload...)
 }
 
 // MP4 returns a 12-byte ftyp box, then the given boxes (e.g. Moov), then an
@@ -48,10 +46,8 @@ func SEINAL(m *pb.SeiMetadata) []byte {
 	body := []byte{0x06, 0x05, byte(len(raw) + 5), 0x42, 0x42, 0x42, 0x69} //nolint:gosec // size byte is informational
 	body = append(body, raw...)
 	body = append(body, 0x80)
-	nal := make([]byte, 4+len(body))
-	binary.BigEndian.PutUint32(nal[:4], uint32(len(body))) //nolint:gosec // test data is small
-	copy(nal[4:], body)
-	return nal
+	nal := binary.BigEndian.AppendUint32(nil, uint32(len(body))) //nolint:gosec // test data is small
+	return append(nal, body...)
 }
 
 // Moov returns a moov→trak→mdia→(mdhd, minf→stbl→stts) box tree describing
