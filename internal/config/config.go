@@ -49,8 +49,9 @@ type Config struct {
 	ClipMarkersMax    int           // hard cap on /api/clip-markers rows
 	ClipsDefaultLimit int           // default /api/clips page size
 	ClipsMaxLimit     int
-	PruneMissing      bool    // delete rows for footage no longer on disk
-	PruneMaxFraction  float64 // refuse to prune more than this share of a car's segments in one scan           // max /api/clips page size
+	StreamIdleTimeout time.Duration // longest a client may stall a video/zip stream
+	PruneMissing      bool          // delete rows for footage no longer on disk
+	PruneMaxFraction  float64       // refuse to prune more than this share of a car's segments in one scan           // max /api/clips page size
 }
 
 func Load() (*Config, error) {
@@ -160,6 +161,11 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	idle, err := time.ParseDuration(getEnv("STREAM_IDLE_TIMEOUT", "2m"))
+	if err != nil || idle <= 0 {
+		return nil, fmt.Errorf("invalid STREAM_IDLE_TIMEOUT %q: want a positive duration", getEnv("STREAM_IDLE_TIMEOUT", ""))
+	}
+	c.StreamIdleTimeout = idle
 	if c.PruneMissing, err = getEnvBool("PRUNE_MISSING", true); err != nil {
 		return nil, err
 	}

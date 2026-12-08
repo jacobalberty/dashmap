@@ -63,6 +63,7 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `BASEMAP_PMTILES` | – | Path to a `.pmtiles` basemap (see below) |
 | `ZIP_COMPRESSION` | `store` | `store` or `deflate` for clip downloads |
 | `TRACK_GAP` / `TRACK_SIMPLIFY_M` | `2m` / `5` | Track run gap and simplification (metres) |
+| `STREAM_IDLE_TIMEOUT` | `2m` | Close a video/download stream whose client accepts no data for this long (also ends paused playback; browsers re-request on resume) |
 | `PRUNE_MISSING` / `PRUNE_MAX_FRACTION` | `true` / `0.5` | Delete rows for footage removed from disk; skip pruning if more than this share of a car's files vanished at once (an unmounted drive) |
 | `TRACK_MAX_POINTS` / `TRACK_MAX_ROWS` | `10000` / `250000` | Most points `/api/track` returns, and most it loads before sampling one point per time bucket |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` | `debug\|info\|warn\|error` · `json\|text` |

@@ -2,10 +2,12 @@ package api
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSecurityHeaders(t *testing.T) {
@@ -82,5 +84,50 @@ func TestStatusRecorderPassesThrough(t *testing.T) {
 	}
 	if err := http.NewResponseController(rec).Flush(); err != nil {
 		t.Errorf("ResponseController.Flush through the recorder: %v", err)
+	}
+}
+
+// A client that stops reading must not hold a media stream open forever.
+func TestStreamDeadlineCutsStalledReader(t *testing.T) {
+	body := strings.Repeat("x", 64<<20) // far more than socket buffers hold
+	h := withStreamDeadline(200*time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n"))
+	time.Sleep(time.Second) // read nothing: the server's writes block
+
+	// The server should have given up and closed: draining now ends quickly
+	// with far less than the whole body.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, _ := io.Copy(io.Discard, conn)
+	if n >= int64(len(body)) {
+		t.Fatalf("read %d bytes: the stalled stream was not cut", n)
+	}
+}
+
+func TestStreamWriterDeliversEverything(t *testing.T) {
+	body := strings.Repeat("abcdefgh", 400_000) // ~3 MiB: several chunks
+	h := withStreamDeadline(time.Minute, func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(body))
+	})
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Body.String() != body {
+		t.Fatalf("got %d bytes, want %d", rec.Body.Len(), len(body))
+	}
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Range", "bytes=8-15")
+	h(rec, req)
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "abcdefgh" {
+		t.Fatalf("range: %d %q", rec.Code, rec.Body)
 	}
 }

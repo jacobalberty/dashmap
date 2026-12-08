@@ -98,6 +98,7 @@ func testServer(t *testing.T, q Querier, res *media.Resolver) *Server {
 			TrackSimplifyM:    5,
 			TrackMaxPoints:    10000,
 			TrackMaxRows:      250000,
+			StreamIdleTimeout: 2 * time.Minute,
 			ClipMarkersMax:    10000,
 			ClipsDefaultLimit: 500,
 			ClipsMaxLimit:     2000,
