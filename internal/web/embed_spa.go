@@ -18,16 +18,5 @@ func Handler() http.Handler {
 	if err != nil {
 		panic("web: dist not embedded: " + err.Error())
 	}
-	fileServer := http.FileServer(http.FS(sub))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Try the file; if not found, serve index.html for SPA routing.
-		_, err := fs.Stat(sub, r.URL.Path[1:])
-		if err != nil {
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			fileServer.ServeHTTP(w, r2)
-			return
-		}
-		fileServer.ServeHTTP(w, r)
-	})
+	return newSPAHandler(sub)
 }
