@@ -7,6 +7,7 @@ import { useBrowseStore } from '@/stores/browse'
 import { initPMTilesProtocol, resolveMapStyle, addArrowImage, addPinImage } from '@/lib/map'
 import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, spiderGeoJSON, computeBounds } from '@/lib/geo'
 import type { ClipMarker } from '@/types'
+import { buildClipPopup } from '@/lib/clipPopup'
 
 const store = useBrowseStore()
 const router = useRouter()
@@ -371,30 +372,11 @@ function showPopup(clipId: number, coords: [number, number]) {
   const clip = store.clips.find((c) => c.id === clipId)
   if (!clip) return
 
-  const kindColor = clip.kind === 'sentry' ? '#f59e0b' : clip.kind === 'saved' ? '#60a5fa' : '#94a3b8'
-  const time = new Date(clip.clip_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  const city = clip.city ? `<div style="font-size:10px;color:#9199a6;margin-top:2px">${clip.city}</div>` : ''
-  const reason = clip.reason ? `<div style="font-size:10px;color:#9199a6">${clip.reason}</div>` : ''
-
-  const html = `
-    <div style="background:#1a1c23;border-radius:6px;padding:8px 10px;min-width:140px;font-family:system-ui">
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-        <span style="font-size:12px;font-weight:600;color:#e2e4ea">${time}</span>
-        <span style="font-size:10px;font-weight:700;color:${kindColor};text-transform:uppercase;letter-spacing:.5px">${clip.kind}</span>
-      </div>
-      ${reason}${city}
-      <button onclick="window.__dashmapPlay(${clipId})"
-        style="margin-top:6px;width:100%;background:#4f8ef7;border:none;border-radius:4px;padding:4px 0;font-size:11px;color:#fff;cursor:pointer">
-        ▶ Play
-      </button>
-    </div>`
-
-  // Bind the play handler onto window so the inline onclick can find it.
-  ;(window as unknown as Record<string, unknown>).__dashmapPlay = (id: number) => {
-    store.selectClip(id)
-    router.push(`/clip/${id}`)
+  const content = buildClipPopup(clip, () => {
+    store.selectClip(clipId)
+    router.push(`/clip/${clipId}`)
     popup?.remove()
-  }
+  })
 
   popup = new maplibregl.Popup({
     closeButton: false,
@@ -402,7 +384,7 @@ function showPopup(clipId: number, coords: [number, number]) {
     className: 'dashmap-popup',
   })
     .setLngLat(coords)
-    .setHTML(html)
+    .setDOMContent(content)
     .addTo(map!)
 }
 </script>
@@ -534,4 +516,28 @@ function showPopup(clipId: number, coords: [number, number]) {
   border-radius: 6px !important;
 }
 .maplibregl-popup-tip { display: none !important; }
+
+.clip-popup {
+  background: #1a1c23;
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 140px;
+  font-family: system-ui;
+}
+.clip-popup__header { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.clip-popup__time { font-size: 12px; font-weight: 600; color: #e2e4ea; }
+.clip-popup__kind { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+.clip-popup__meta { font-size: 10px; color: #9199a6; }
+.clip-popup__city { margin-top: 2px; }
+.clip-popup__play {
+  margin-top: 6px;
+  width: 100%;
+  background: #4f8ef7;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 0;
+  font-size: 11px;
+  color: #fff;
+  cursor: pointer;
+}
 </style>
