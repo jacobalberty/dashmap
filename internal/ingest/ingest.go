@@ -464,16 +464,33 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 	return written, len(rows), nil
 }
 
+// validFix reports whether lat/lon is a usable GPS position. (0, 0) is what
+// the car reports without a fix; NaN or out-of-range values would be stored
+// and then break JSON encoding of the track in the API.
+func validFix(lat, lon float64) bool {
+	if lat == 0 && lon == 0 {
+		return false
+	}
+	return math.Abs(lat) <= 90 && math.Abs(lon) <= 180 // false for NaN
+}
+
 // dbError marks a processClip failure that happened writing to the database,
 // as opposed to reading the clip's files.
 type dbError struct{ error }
 
 func (e dbError) Unwrap() error { return e.error }
 
+// maxSampleOffset bounds how far into a clip a sample's frame number may put
+// it. Tesla clips are about a minute long; a sample claiming to be further in
+// has a corrupt frame number, and its timestamp would be nonsense.
+const maxSampleOffset = time.Hour
+
 // downsample converts a slice of pb.SeiMetadata (in file order) into
 // track_point rows at ~1/rateHz samples per second.  It uses the first sample
-// in each 1/rateHz bucket that has a valid GPS fix (lat≠0 || lon≠0).
-// Wall-clock = clipTS + (frame_seq_no − firstSeq) / fps.
+// in each 1/rateHz bucket that has a valid GPS fix: finite, in range, and not
+// (0, 0). Wall-clock = clipTS + (frame_seq_no − firstSeq) / fps; samples whose
+// frame number is before the first sample's or implausibly far after it are
+// dropped.
 func downsample(samples []*pb.SeiMetadata, clipTS time.Time, fps, rateHz float64) []trackPointRow {
 	if len(samples) == 0 || fps <= 0 || rateHz <= 0 {
 		return nil
@@ -486,10 +503,17 @@ func downsample(samples []*pb.SeiMetadata, clipTS time.Time, fps, rateHz float64
 	for _, m := range samples {
 		lat := m.GetLatitudeDeg()
 		lon := m.GetLongitudeDeg()
-		if lat == 0 && lon == 0 {
+		if !validFix(lat, lon) {
 			continue
 		}
-		relSec := float64(m.GetFrameSeqNo()-firstSeq) / fps
+		seq := m.GetFrameSeqNo()
+		if seq < firstSeq {
+			continue // unsigned subtraction would wrap to a huge offset
+		}
+		relSec := float64(seq-firstSeq) / fps
+		if relSec > maxSampleOffset.Seconds() {
+			continue
+		}
 		bucket := int64(math.Floor(relSec / bucketDur))
 		if seen[bucket] {
 			continue

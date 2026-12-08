@@ -406,3 +406,22 @@ func TestReadSegments_VanishedFileIsSkipped(t *testing.T) {
 		t.Fatalf("segments = %+v, err = %v; want none and no error", segs, err)
 	}
 }
+
+func TestDownsample_DropsBadSamples(t *testing.T) {
+	clipTS := time.Date(2026, 5, 29, 9, 49, 34, 0, time.UTC)
+	samples := []*pb.SeiMetadata{
+		{FrameSeqNo: 1000, LatitudeDeg: 30.41, LongitudeDeg: -91.09},
+		{FrameSeqNo: 999, LatitudeDeg: 30.42, LongitudeDeg: -91.09},           // before the first: would wrap
+		{FrameSeqNo: 1036, LatitudeDeg: math.NaN(), LongitudeDeg: -91.09},     // not finite
+		{FrameSeqNo: 1072, LatitudeDeg: 30.43, LongitudeDeg: 181},             // out of range
+		{FrameSeqNo: 1000 + 36*7200, LatitudeDeg: 30.44, LongitudeDeg: -91.1}, // two hours in
+		{FrameSeqNo: 1108, LatitudeDeg: 30.45, LongitudeDeg: -91.09},
+	}
+	rows := downsample(samples, clipTS, 36, 1.0)
+	if len(rows) != 2 || rows[0].lat != 30.41 || rows[1].lat != 30.45 {
+		t.Fatalf("rows = %+v, want only the first and last samples", rows)
+	}
+	if got := rows[1].ts.Sub(clipTS); got != 3*time.Second {
+		t.Errorf("last row offset = %v, want 3s", got)
+	}
+}
