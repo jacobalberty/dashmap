@@ -73,11 +73,14 @@ All settings are environment variables. See [`.env.example`](.env.example).
 **Prerequisites:** Go 1.27+, Node 24+, Docker, [buf](https://buf.build/docs/installation)
 
 ```sh
+# List every make target
+make help
+
 # Copy and fill in .env
 cp .env.example .env
 
-# Start Postgres
-docker compose up postgres -d
+# Start Postgres (bound to localhost)
+make db
 
 # Run API server (no embedded SPA — serves API only)
 make run-api
@@ -149,21 +152,23 @@ at the resulting file.
          - /path/to/my-region.pmtiles:/basemap/my-region.pmtiles:ro
    ```
 
-**Run tests:**
+**Run tests and checks** (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 ```sh
-make test                # unit tests (no DB required)
-make test-integration    # requires DATABASE_URL set
+make check               # everything CI checks: Go + web (needs DATABASE_URL, see make db)
+make test                # Go unit tests only, no database
+make test-race           # Go unit + integration tests with -race, as CI
+make test-integration    # integration tests in a throwaway container against compose Postgres
 ```
 
 ## Releases & security
 
 - **Cut a release:** push a `vX.Y.Z` tag, or run the *Release* workflow manually (leave the
-  version empty to compute the next semver from conventional commits). It creates the GitHub
-  release with a changelog, then builds and pushes a multi-arch (`amd64`/`arm64`) image to
-  `ghcr.io/jacobalberty/dashmap` (`X.Y.Z`, `X.Y`, `X`, `latest`), Trivy-scans it and signs it
-  with cosign.
+  version empty to compute the next semver from conventional commits). It creates a draft
+  GitHub release with a changelog, Trivy-scans the image, pushes a multi-arch
+  (`amd64`/`arm64`) image to `ghcr.io/jacobalberty/dashmap` (`X.Y.Z`, `X.Y`, `X`, `latest`),
+  signs it with cosign, and only then publishes the release.
 - **Gates before any image is published:** `go vet`, race + integration tests, `go fix`,
-  golangci-lint (incl. gosec), govulncheck, web typecheck/lint/test/build, `npm audit`,
-  buf lint/diff, and a full-history gitleaks secret scan. CodeQL and Dependabot run separately.
+  golangci-lint (incl. gosec), govulncheck, web typecheck/lint/format/test/build, `npm audit`,
+  buf lint/diff, and a gitleaks secret scan. CodeQL and Dependabot run separately.
 - **Health:** the distroless image has no shell, so the container `HEALTHCHECK` runs
-  `/dashmap healthcheck` (probes `/livez`). `/dashmap version` prints the build version.
+  `/dashmap healthcheck` (probes `/livez` for `serve`, the heartbeat file for `worker`). `/dashmap version` prints the build version.
