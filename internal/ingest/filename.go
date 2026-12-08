@@ -161,16 +161,17 @@ func hwGeneration(cameras map[string]bool) string {
 	return "unknown"
 }
 
-// preferredCamera returns the best camera to use for SEI extraction.
-// Prefers "front"; falls back to alphabetical order among present cameras.
+// preferredCamera returns the camera whose file is a clip's representative:
+// the highest-ranked present camera per CameraPriority (front, then back, ...),
+// with unknown cameras last in alphabetical order. It used to take whichever
+// file ReadDir listed first after front, contrary to CameraPriority's doc.
 func preferredCamera(segs []segment) string {
+	best := ""
 	for _, s := range segs {
-		if s.camera == "front" {
-			return "front"
+		if best == "" || CameraRank(s.camera) < CameraRank(best) ||
+			(CameraRank(s.camera) == CameraRank(best) && s.camera < best) {
+			best = s.camera
 		}
 	}
-	if len(segs) > 0 {
-		return segs[0].camera
-	}
-	return ""
+	return best
 }

@@ -12,6 +12,38 @@ type box struct {
 	end   int64
 }
 
+// readBoxHeader reads an MP4 box header at pos (the reader must be positioned
+// there). It returns the box type, its total size including the header, and
+// the header length. A size field of 0 means the box runs to limit; a size
+// field of 1 means a 64-bit size follows. The size is not validated beyond
+// being at least the header length: callers decide whether a box overrunning
+// limit is an error or a truncated file.
+func readBoxHeader(r io.Reader, pos, limit int64) (typ [4]byte, size, hdrLen int64, err error) {
+	var hdr [8]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return typ, 0, 0, err
+	}
+	copy(typ[:], hdr[4:8])
+	hdrLen = 8
+	switch size32 := binary.BigEndian.Uint32(hdr[:4]); size32 {
+	case 0:
+		size = limit - pos
+	case 1:
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return typ, 0, 0, fmt.Errorf("truncated extended box size: %w", err)
+		}
+		size = int64(binary.BigEndian.Uint64(ext[:])) //nolint:gosec // G115: negative values rejected below
+		hdrLen = 16
+	default:
+		size = int64(size32)
+	}
+	if size < hdrLen {
+		return typ, 0, 0, fmt.Errorf("invalid box size %d at offset %d", size, pos)
+	}
+	return typ, size, hdrLen, nil
+}
+
 // findBox scans for a named 4-byte box type within [start, end) of r and
 // returns the payload range.  It does not descend into containers.  A child
 // box that claims to extend past end is rejected, so a returned range never
@@ -22,39 +54,17 @@ func findBox(r io.ReadSeeker, start, end int64, name [4]byte) (box, error) {
 	}
 	pos := start
 	for pos+8 <= end {
-		var hdr [8]byte
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		typ, size, hdrLen, err := readBoxHeader(r, pos, end)
+		if err != nil {
 			return box{}, err
 		}
-		size32 := binary.BigEndian.Uint32(hdr[:4])
-		var typ [4]byte
-		copy(typ[:], hdr[4:8])
-
-		var boxSize int64
-		headerSize := int64(8)
-		switch size32 {
-		case 1: // extended 64-bit size
-			var ext [8]byte
-			if _, err := io.ReadFull(r, ext[:]); err != nil {
-				return box{}, err
-			}
-			boxSize = int64(binary.BigEndian.Uint64(ext[:])) //nolint:gosec // G115: negative result rejected by size check below
-			headerSize = 16
-		case 0: // box extends to EOF
-			boxSize = end - pos
-		default:
-			boxSize = int64(size32)
+		if size > end-pos {
+			return box{}, fmt.Errorf("box %q at offset %d overruns its parent", typ, pos)
 		}
-		if boxSize < headerSize || boxSize > end-pos {
-			return box{}, fmt.Errorf("invalid box size %d at offset %d", boxSize, pos)
-		}
-		payloadStart := pos + headerSize
-		payloadEnd := pos + boxSize
-
 		if typ == name {
-			return box{start: payloadStart, end: payloadEnd}, nil
+			return box{start: pos + hdrLen, end: pos + size}, nil
 		}
-		pos = payloadEnd
+		pos += size
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return box{}, err
 		}

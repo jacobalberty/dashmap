@@ -124,3 +124,15 @@ func TestProbe_StopsAtFirstSEI(t *testing.T) {
 		t.Errorf("Probe read %d bytes of %d; want it to stop after the first SEI NAL", r.read, len(mdat))
 	}
 }
+
+func TestExtractProtoPayload_RejectsMisplacedMarker(t *testing.T) {
+	// A non-padding byte before the marker means this is not Tesla's layout.
+	nal := []byte{0x06, 0x05, 0x10, 0x42, 0x00, 0x69, 0x08, 0x01, 0x80}
+	if p := extractProtoPayload(nal); p != nil {
+		t.Errorf("payload = %x, want nil", p)
+	}
+	ok := []byte{0x06, 0x05, 0x10, 0x42, 0x42, 0x69, 0x08, 0x01, 0x80}
+	if p := extractProtoPayload(ok); string(p) != "\x08\x01" {
+		t.Errorf("payload = %x, want 0801", p)
+	}
+}

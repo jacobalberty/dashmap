@@ -448,3 +448,27 @@ func TestRetry(t *testing.T) {
 		t.Errorf("cancelled: err = %v, calls = %d; want context.Canceled after one call", err, calls)
 	}
 }
+
+func TestPreferredCamera(t *testing.T) {
+	segs := func(cams ...string) []segment {
+		var s []segment
+		for _, c := range cams {
+			s = append(s, segment{camera: c})
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		cams []string
+		want string
+	}{
+		{[]string{"back", "front"}, "front"},
+		{[]string{"right_repeater", "back"}, "back"},
+		{[]string{"left_pillar", "left_repeater"}, "left_repeater"}, // by priority, not name
+		{[]string{"zcam", "acam"}, "acam"},
+		{nil, ""},
+	} {
+		if got := preferredCamera(segs(tc.cams...)); got != tc.want {
+			t.Errorf("preferredCamera(%v) = %q, want %q", tc.cams, got, tc.want)
+		}
+	}
+}

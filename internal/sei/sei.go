@@ -88,6 +88,14 @@ func Probe(r io.ReadSeeker) (bool, error) {
 	return found, nil
 }
 
+// H.264 NAL and SEI values used to find Tesla's telemetry.
+const (
+	nalTypeSEI              = 6    // nal_unit_type of an SEI NAL (low 5 bits of the first byte)
+	seiUserDataUnregistered = 5    // SEI payload type that carries Tesla's protobuf
+	teslaPad                = 0x42 // padding bytes before the marker
+	teslaMarker             = 0x69 // marks the start of the protobuf payload
+)
+
 // maxSEINALSize caps the SEI NAL units read into memory. Tesla's SEI payloads
 // are a few hundred bytes; anything larger is corrupt or hostile and is skipped
 // rather than allocated.
@@ -103,39 +111,16 @@ func findMdat(r io.ReadSeeker) (start, end int64, err error) {
 	}
 	var pos int64
 	for pos+8 <= fileSize {
-		var hdr [8]byte
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
-			return 0, 0, fmt.Errorf("mdat atom not found")
-		}
-		size32 := binary.BigEndian.Uint32(hdr[:4])
-		var typ [4]byte
-		copy(typ[:], hdr[4:8])
-
-		var atomSize int64
-		headerSize := int64(8)
-		switch size32 {
-		case 1:
-			var ext [8]byte
-			if _, err := io.ReadFull(r, ext[:]); err != nil {
-				return 0, 0, fmt.Errorf("truncated extended atom size")
-			}
-			atomSize = int64(binary.BigEndian.Uint64(ext[:])) //nolint:gosec // G115: negative or oversized values rejected below
-			headerSize = 16
-		case 0:
-			atomSize = fileSize - pos // extends to EOF
-		default:
-			atomSize = int64(size32)
-		}
-		if atomSize < headerSize {
-			return 0, 0, fmt.Errorf("invalid MP4 atom size %d", atomSize)
+		typ, size, hdrLen, err := readBoxHeader(r, pos, fileSize)
+		if err != nil {
+			return 0, 0, err
 		}
 		// Truncated files are common (recording cut off); clamp rather than reject.
-		atomEnd := pos + min(atomSize, fileSize-pos)
-
+		boxEnd := pos + min(size, fileSize-pos)
 		if typ == boxName("mdat") {
-			return pos + headerSize, atomEnd, nil
+			return pos + hdrLen, boxEnd, nil
 		}
-		pos = atomEnd
+		pos = boxEnd
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return 0, 0, err
 		}
@@ -178,7 +163,7 @@ func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte) bool) error {
 		if _, err := io.ReadFull(r, first2[:]); err != nil {
 			break
 		}
-		if (first2[0]&0x1F) != 6 || first2[1] != 5 {
+		if (first2[0]&0x1F) != nalTypeSEI || first2[1] != seiUserDataUnregistered {
 			// not SEI user-data-unregistered — skip
 			if _, err := r.Seek(next, io.SeekStart); err != nil {
 				return err
@@ -200,26 +185,27 @@ func iterNALs(r io.ReadSeeker, start, end int64, fn func([]byte) bool) error {
 	return nil
 }
 
-// extractProtoPayload extracts the protobuf payload from a SEI NAL unit.
-// It ports the Python reference exactly: starting at index 3, skip 0x42 bytes,
-// then require a 0x69 byte, then strip emulation-prevention bytes from the
-// remainder (excluding the RBSP stop byte at the end).
+// extractProtoPayload extracts the protobuf payload from a Tesla SEI NAL unit,
+// porting the Python reference exactly. The layout is:
+//
+//	nal[0]      NAL header (type 6, SEI)
+//	nal[1]      SEI payload type (5, user data unregistered)
+//	nal[2]      payload size (not relied on)
+//	nal[3:]     a run of teslaPad bytes, then teslaMarker
+//	...         the protobuf, with H.264 emulation-prevention bytes
+//	nal[len-1]  the RBSP stop byte
+//
+// It returns nil if the marker is not where it should be.
 func extractProtoPayload(nal []byte) []byte {
-	if len(nal) < 2 {
-		return nil
-	}
 	for i := 3; i < len(nal)-1; i++ {
-		b := nal[i]
-		if b == 0x42 {
+		switch nal[i] {
+		case teslaPad:
 			continue
-		}
-		if b == 0x69 {
-			if i <= 2 {
-				return nil
-			}
+		case teslaMarker:
 			return stripEmulationPrevention(nal[i+1 : len(nal)-1])
+		default:
+			return nil
 		}
-		break
 	}
 	return nil
 }
