@@ -1,12 +1,15 @@
 package ingest
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+
+	"github.com/jacobalberty/dashmap/internal/config"
 )
 
 // collect drains tw's events into a dirty set until none arrive for a moment.
@@ -16,7 +19,9 @@ func collect(t *testing.T, tw *treeWatcher) *dirtySet {
 	for {
 		select {
 		case ev := <-tw.w.Events:
-			tw.classify(ev, d)
+			if _, err := tw.classify(ev, d); err != nil {
+				t.Fatalf("classify: %v", err)
+			}
 		case err := <-tw.w.Errors:
 			t.Fatalf("watch error: %v", err)
 		case <-time.After(200 * time.Millisecond):
@@ -116,7 +121,7 @@ func TestWatch_RecentClips(t *testing.T) {
 
 func TestWatch_LayoutAppears(t *testing.T) {
 	root := t.TempDir()
-	tw := newTestWatcher(t, root)
+	tw := newTestWatcher(t, root+"/") // a trailing slash on VIDEO_ROOT must not matter
 
 	// TeslaCam and then its clip directory appear after the worker started.
 	mkdir(t, filepath.Join(root, "TeslaCam"))
@@ -164,7 +169,127 @@ func TestDirtySet_ClassifyIgnoresChmod(t *testing.T) {
 	tw := newTestWatcher(t, root)
 	d := newDirtySet()
 	ev := fsnotify.Event{Name: filepath.Join(root, "RecentClips", "a-front.mp4"), Op: fsnotify.Chmod}
-	if tw.classify(ev, d) || !d.empty() {
+	if relevant, err := tw.classify(ev, d); relevant || err != nil || !d.empty() {
 		t.Errorf("chmod classified as relevant: %+v", d)
+	}
+}
+
+func TestWatch_ClassifyReportsWatchFailure(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips"))
+	tw := newTestWatcher(t, root)
+	_ = tw.w.Close() // any further Add fails
+
+	folder := filepath.Join(root, "SavedClips", "2026-01-02_12-00-00")
+	mkdir(t, folder)
+	d := newDirtySet()
+	_, err := tw.classify(fsnotify.Event{Name: folder, Op: fsnotify.Create}, d)
+	if err == nil {
+		t.Fatal("classify error = nil, want the failed watch reported")
+	}
+	if _, ok := d.events[folder]; !ok {
+		t.Error("folder not marked dirty despite the failed watch")
+	}
+}
+
+// fakeScan records each dirty set watchLoop hands it and fails the ones fail
+// says to.
+type fakeScan struct {
+	calls chan *dirtySet
+	fail  func(*dirtySet) bool
+}
+
+func (f *fakeScan) scan(d *dirtySet) *dirtySet {
+	f.calls <- d
+	if f.fail != nil && f.fail(d) {
+		return d
+	}
+	return newDirtySet()
+}
+
+func (f *fakeScan) next(t *testing.T) *dirtySet {
+	t.Helper()
+	select {
+	case d := <-f.calls:
+		return d
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a scan")
+		return nil
+	}
+}
+
+func startWatchLoop(t *testing.T, root string, f *fakeScan) (stop func() error) {
+	t.Helper()
+	tw := newTestWatcher(t, root)
+	cfg := &config.Config{WatchDebounce: 50 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- watchLoop(ctx, cfg, tw, f.scan) }()
+	t.Cleanup(cancel)
+	return func() error {
+		cancel()
+		return <-errc
+	}
+}
+
+func TestWatchLoop_RetriesFailedWork(t *testing.T) {
+	oldMin, oldMax := retryMin, retryMax
+	retryMin, retryMax = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { retryMin, retryMax = oldMin, oldMax })
+
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SentryClips"))
+	failures := 1
+	f := &fakeScan{calls: make(chan *dirtySet, 10), fail: func(d *dirtySet) bool {
+		if d.full || failures == 0 {
+			return false
+		}
+		failures--
+		return true
+	}}
+	stop := startWatchLoop(t, root, f)
+
+	if d := f.next(t); !d.full {
+		t.Fatalf("first scan = %s, want the initial full scan", d.scope())
+	}
+	folder := filepath.Join(root, "SentryClips", "2026-01-02_12-00-00")
+	mkdir(t, folder)
+	for i, what := range []string{"first attempt", "retry"} {
+		d := f.next(t)
+		if d.full {
+			t.Fatalf("%s: got a full scan, want only the initial one", what)
+		}
+		if _, ok := d.events[folder]; !ok {
+			t.Fatalf("%s (%d): events = %v, want %s", what, i, d.events, folder)
+		}
+	}
+	select {
+	case d := <-f.calls:
+		t.Fatalf("unexpected extra scan %s after a successful retry", d.scope())
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := stop(); err != nil {
+		t.Errorf("watchLoop error on cancel = %v, want nil", err)
+	}
+}
+
+func TestWatchLoop_ReturnsWhenWatchIsLost(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips"))
+	tw := newTestWatcher(t, root)
+	f := &fakeScan{calls: make(chan *dirtySet, 10)}
+	errc := make(chan error, 1)
+	go func() {
+		errc <- watchLoop(context.Background(), &config.Config{WatchDebounce: time.Second}, tw, f.scan)
+	}()
+	f.next(t) // initial scan
+	_ = tw.w.Close()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("watchLoop error = nil, want one so the worker falls back to polling")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchLoop kept running after its watcher closed")
 	}
 }

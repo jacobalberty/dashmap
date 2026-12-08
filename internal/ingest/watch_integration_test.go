@@ -132,7 +132,7 @@ func TestWatch_DirtyScanTouchesOnlyChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runScan(ctx, cfg, pool, carID); err != nil {
+	if _, _, err := runScan(ctx, cfg, pool, carID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,14 +143,60 @@ func TestWatch_DirtyScanTouchesOnlyChanged(t *testing.T) {
 	d := newDirtySet()
 	d.recentDir = recent
 	d.recent[newName] = true
-	n, err := runDirtyScan(ctx, cfg, pool, carID, d)
+	n, failed, err := runDirtyScan(ctx, cfg, pool, carID, d)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !failed.empty() {
+		t.Errorf("failed = %+v, want nothing", failed)
 	}
 	if n.processed != 1 || n.skipped != 0 || n.errored != 0 {
 		t.Errorf("counts = %+v, want exactly the one new clip processed", n)
 	}
 	if got := clipCount(t, ctx, pool, cfg.CarKey); got != 3 {
 		t.Errorf("clips = %d, want 3", got)
+	}
+}
+
+// TestWatch_PartialScanNeverLowersHW checks that a scan of only some folders
+// can raise the car's hardware generation but not lower it.
+func TestWatch_PartialScanNeverLowersHW(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	key := "test-car-" + t.Name()
+	cleanupCar(t, ctx, pool, key)
+	carID, err := upsertCar(ctx, pool, key, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hw := func() string {
+		var g *string
+		if err := pool.QueryRow(ctx, `SELECT hw_generation FROM cars WHERE id=$1`, carID).Scan(&g); err != nil {
+			t.Fatal(err)
+		}
+		if g == nil {
+			return ""
+		}
+		return *g
+	}
+
+	for _, step := range []struct{ gen, want string }{
+		{"hw3", "hw3"}, // from nothing
+		{"hw4", "hw4"}, // raise
+		{"hw3", "hw4"}, // a folder with only front/back must not downgrade
+		{"unknown", "hw4"},
+	} {
+		if err := raiseCarHW(ctx, pool, carID, step.gen); err != nil {
+			t.Fatal(err)
+		}
+		if got := hw(); got != step.want {
+			t.Errorf("raise to %s: hw_generation = %q, want %q", step.gen, got, step.want)
+		}
+	}
+	// A full scan is authoritative and may lower it.
+	if err := updateCarHW(ctx, pool, carID, "hw3"); err != nil {
+		t.Fatal(err)
+	}
+	if got := hw(); got != "hw3" {
+		t.Errorf("full-scan update: hw_generation = %q, want hw3", got)
 	}
 }

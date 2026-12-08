@@ -86,6 +86,22 @@ func updateCarHW(ctx context.Context, pool *pgxpool.Pool, carID int64, hwGen str
 	return err
 }
 
+// hwRank orders hardware generations for raiseCarHW; unlisted values rank 0.
+var hwRank = []string{"unknown", "hw3", "hw4", "ai5"}
+
+// raiseCarHW sets the car's hardware generation only if hwGen is newer than
+// the stored one, for scans that saw only part of the tree.
+func raiseCarHW(ctx context.Context, pool *pgxpool.Pool, carID int64, hwGen string) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE cars SET hw_generation = $2
+		WHERE id = $1
+		  AND COALESCE(array_position($3::text[], hw_generation), 0)
+		    < COALESCE(array_position($3::text[], $2), 0)`,
+		carID, hwGen, hwRank,
+	)
+	return err
+}
+
 // upsertEventWithKind is like upsertEvent but accepts an explicit kind.
 func upsertEventWithKind(ctx context.Context, tx pgx.Tx, carID int64, kind ClipKind, folderRelPath string, ev *parsedEvent, folderTS time.Time, thumbRelPath *string) (int64, error) {
 	var id int64

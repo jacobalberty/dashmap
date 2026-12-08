@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +22,16 @@ import (
 // maxWatchDelay caps how long a steady stream of events (a long rsync) can hold
 // off ingest: whatever has landed by then is ingested while the rest arrives.
 const maxWatchDelay = 5 * time.Minute
+
+// Failed work is retried after retryMin, doubling up to retryMax while it keeps
+// failing. Without a periodic rescan nothing else would pick it up again.
+// Variables so tests can shorten them.
+var (
+	retryMin = time.Minute
+	retryMax = 30 * time.Minute
+)
+
+var errWatcherClosed = errors.New("file watcher closed")
 
 // layoutDirs are the TeslaCam directories footage lands in.
 var layoutDirs = map[string]ClipKind{
@@ -47,6 +58,18 @@ func fullScan() *dirtySet {
 	return d
 }
 
+// merge adds o's work to d.
+func (d *dirtySet) merge(o *dirtySet) {
+	d.full = d.full || o.full
+	maps.Copy(d.events, o.events)
+	if len(o.recent) > 0 {
+		d.recentDir = o.recentDir
+		for k := range o.recent {
+			d.recent[k] = true
+		}
+	}
+}
+
 func (d *dirtySet) empty() bool {
 	return !d.full && len(d.events) == 0 && len(d.recent) == 0
 }
@@ -59,8 +82,9 @@ func (d *dirtySet) scope() string {
 	return fmt.Sprintf("%d event folders, %d recent files", len(d.events), len(d.recent))
 }
 
-// runDirtyScan ingests only the event folders and RecentClips clips in d.
-func runDirtyScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, d *dirtySet) (scanCounts, error) {
+// runDirtyScan ingests only the event folders and RecentClips clips in d, and
+// returns the part of d that failed.
+func runDirtyScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, d *dirtySet) (scanCounts, *dirtySet, error) {
 	events := make([]eventFolder, 0, len(d.events))
 	for _, ef := range d.events {
 		if isDir(ef.absPath) { // it may have been removed again since the event
@@ -69,20 +93,12 @@ func runDirtyScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, c
 	}
 	sort.Slice(events, func(i, j int) bool { return events[i].absPath < events[j].absPath })
 
-	var recentAbs string
-	var filter func(clip) bool
+	t := scanTarget{events: events}
 	if len(d.recent) > 0 {
-		recentAbs = d.recentDir
-		filter = func(cl clip) bool {
-			for _, s := range cl.segments {
-				if d.recent[filepath.Base(s.absPath)] {
-					return true
-				}
-			}
-			return false
-		}
+		t.recentAbs = d.recentDir
+		t.recentNames = d.recent
 	}
-	return ingestFolders(ctx, cfg, pool, carID, events, recentAbs, filter)
+	return ingestFolders(ctx, cfg, pool, carID, t)
 }
 
 // treeWatcher watches every directory footage can land in. inotify is not
@@ -98,7 +114,9 @@ func newTreeWatcher(videoRoot string) (*treeWatcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	tw := &treeWatcher{w: w, videoRoot: videoRoot}
+	// Event paths come back cleaned, so a trailing slash on VIDEO_ROOT would
+	// stop them matching it.
+	tw := &treeWatcher{w: w, videoRoot: filepath.Clean(videoRoot)}
 	if err := tw.watchAll(); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -130,24 +148,34 @@ func (tw *treeWatcher) watchAll() error {
 		dirs = append(dirs, ef.absPath)
 	}
 	for _, d := range dirs {
-		if err := tw.w.Add(d); err != nil {
-			return fmt.Errorf("watch %s: %w", d, err)
+		if err := tw.add(d); err != nil {
+			return err
 		}
 	}
 	slog.Info("ingest: watching footage tree", "root", tw.root, "dirs", len(dirs))
 	return nil
 }
 
+// add watches dir. A directory that is already gone again is not an error:
+// there is nothing left in it to miss.
+func (tw *treeWatcher) add(dir string) error {
+	if err := tw.w.Add(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("watch %s: %w", dir, err)
+	}
+	return nil
+}
+
 // classify records what ev means for ingest in d, and reports whether it was
-// relevant at all (so irrelevant events do not hold off a pending scan).
-func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) bool {
+// relevant at all (so irrelevant events do not hold off a pending scan). An
+// error means a directory could not be watched, so coverage is incomplete.
+func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 	// Removals and renames away are ignored: ingest never prunes rows.
 	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
-		return false
+		return false, nil
 	}
 	name := filepath.Base(ev.Name)
 	if strings.HasPrefix(name, ".") {
-		return false // rsync's in-progress temp files; the final rename is a Create
+		return false, nil // rsync's in-progress temp files; the final rename is a Create
 	}
 
 	// A clip directory or TeslaCam appearing at the top can change the layout:
@@ -156,57 +184,56 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) bool {
 	if parent == tw.videoRoot || parent == filepath.Join(tw.videoRoot, "TeslaCam") {
 		if _, ok := layoutDirs[name]; ok || name == "TeslaCam" {
 			if !ev.Has(fsnotify.Create) {
-				return false
-			}
-			if err := tw.watchAll(); err != nil {
-				slog.Warn("ingest: re-watch after layout change failed", "err", err)
+				return false, nil
 			}
 			d.full = true
-			return true
+			return true, tw.watchAll()
 		}
 	}
 
 	rel, err := filepath.Rel(tw.root, ev.Name)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	if len(parts) < 2 || len(parts) > 3 {
-		return false
+		return false, nil
 	}
 	kind, ok := layoutDirs[parts[0]]
 	if !ok {
-		return false
+		return false, nil
 	}
 
 	if kind == KindRecent {
 		if len(parts) != 2 {
-			return false
+			return false, nil
 		}
 		d.recentDir = filepath.Join(tw.root, parts[0])
 		d.recent[parts[1]] = true
-		return true
+		return true, nil
 	}
 
 	folder := filepath.Join(tw.root, parts[0], parts[1])
+	d.events[folder] = newEventFolder(kind, folder, tw.videoRoot)
 	if len(parts) == 2 {
 		if !ev.Has(fsnotify.Create) || !isDir(folder) {
-			return false
+			delete(d.events, folder)
+			return false, nil
 		}
 		// A new event folder: watch it for the files still to come. Any that
 		// landed before the watch was added are found by scanning the folder.
-		if err := tw.w.Add(folder); err != nil {
-			slog.Warn("ingest: watch event folder failed", "folder", folder, "err", err)
-		}
+		return true, tw.add(folder)
 	}
-	d.events[folder] = newEventFolder(kind, folder, tw.videoRoot)
-	return true
+	return true, nil
 }
 
 // watchLoop runs an initial full scan, then scans whatever changed once events
 // have been quiet for cfg.WatchDebounce (or after maxWatchDelay of continuous
 // events), plus a full rescan every cfg.ScanInterval when that is non-zero.
-func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan func(*dirtySet)) {
+// Work that fails is retried with backoff. It returns when ctx is cancelled,
+// or with an error once the tree can no longer be fully watched, in which case
+// the caller must fall back to polling.
+func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan func(*dirtySet) *dirtySet) error {
 	var mu sync.Mutex
 	pending := newDirtySet()
 	kick := make(chan struct{}, 1)
@@ -216,32 +243,52 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		default:
 		}
 	}
+	lost := make(chan error, 1)
+	fail := func(err error) {
+		select {
+		case lost <- err:
+		default:
+		}
+	}
 
 	// Drain events on their own goroutine so a long scan never backs up the
-	// kernel's inotify queue.
+	// kernel's inotify queue. This goroutine owns tw's mutable state.
+	collectorCtx, stopCollector := context.WithCancel(ctx)
+	defer stopCollector()
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-collectorCtx.Done():
 				return
 			case ev, ok := <-tw.w.Events:
 				if !ok {
+					fail(errWatcherClosed)
 					return
 				}
 				mu.Lock()
-				relevant := tw.classify(ev, pending)
+				relevant, err := tw.classify(ev, pending)
 				mu.Unlock()
+				if err != nil {
+					fail(err)
+					return
+				}
 				if relevant {
 					slog.Debug("ingest: footage changed", "path", ev.Name, "op", ev.Op.String())
 					notify()
 				}
 			case err, ok := <-tw.w.Errors:
 				if !ok {
+					fail(errWatcherClosed)
 					return
 				}
 				slog.Warn("ingest: watch error", "err", err)
 				if errors.Is(err, fsnotify.ErrEventOverflow) {
-					// Events were dropped, so only a full rescan is safe.
+					// Dropped events may include new directories that still need
+					// a watch, so rebuild the watches and rescan everything.
+					if err := tw.watchAll(); err != nil {
+						fail(err)
+						return
+					}
 					mu.Lock()
 					pending.full = true
 					mu.Unlock()
@@ -251,7 +298,24 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		}
 	}()
 
-	scan(fullScan())
+	retry := newDirtySet()
+	var retryC <-chan time.Time
+	var backoff time.Duration
+	run := func(d *dirtySet) {
+		failed := scan(d)
+		if failed == nil || failed.empty() {
+			if retry.empty() {
+				backoff = 0
+			}
+			return
+		}
+		retry.merge(failed)
+		backoff = min(max(2*backoff, retryMin), retryMax)
+		retryC = time.After(backoff)
+		slog.Warn("ingest: will retry failed work", "scope", retry.scope(), "in", backoff)
+	}
+
+	run(fullScan())
 
 	var periodic <-chan time.Time
 	if cfg.ScanInterval > 0 {
@@ -273,14 +337,16 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		pending = newDirtySet()
 		mu.Unlock()
 		if !d.empty() {
-			scan(d)
+			run(d)
 		}
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
+		case err := <-lost:
+			return err
 		case <-kick:
 			quiet.Reset(cfg.WatchDebounce)
 			if deadline == nil {
@@ -289,6 +355,13 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 		case <-quiet.C:
 			flush()
 		case <-deadline:
+			flush()
+		case <-retryC:
+			retryC = nil
+			mu.Lock()
+			pending.merge(retry)
+			mu.Unlock()
+			retry = newDirtySet()
 			flush()
 		case <-periodic:
 			mu.Lock()

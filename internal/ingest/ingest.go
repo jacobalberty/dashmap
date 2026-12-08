@@ -43,7 +43,8 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 
 	go heartbeat(ctx, pool, carID)
 
-	scan := func(d *dirtySet) {
+	// scan ingests d and returns the part of it that failed, for a retry.
+	scan := func(d *dirtySet) (failed *dirtySet) {
 		scope := d.scope()
 		slog.Info("ingest: scan started", "scope", scope)
 		if err := markScanStarted(ctx, pool, carID); err != nil {
@@ -52,13 +53,16 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 		var n scanCounts
 		var err error
 		if d.full {
-			n, err = runScan(ctx, cfg, pool, carID)
+			n, failed, err = runScan(ctx, cfg, pool, carID)
 		} else {
-			n, err = runDirtyScan(ctx, cfg, pool, carID, d)
+			n, failed, err = runDirtyScan(ctx, cfg, pool, carID, d)
 		}
 		if err != nil {
 			slog.Error("ingest: scan error", "scope", scope, "err", err)
-			return
+			if failed.empty() {
+				failed = d
+			}
+			return failed
 		}
 		if err := markScanCompleted(ctx, pool, carID, n); err != nil {
 			slog.Warn("ingest: mark scan completed failed", "err", err)
@@ -70,19 +74,23 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 			"clips_errored", n.errored,
 			"track_points_written", n.trackPoints,
 		)
+		return failed
 	}
 
 	if cfg.Watch {
-		// Start watching before the initial scan so footage that lands while it
-		// runs is picked up afterwards rather than missed.
+		// watchLoop does the initial full scan itself, after it has started
+		// draining events, so footage landing during that scan is not missed.
 		tw, err := newTreeWatcher(cfg.VideoRoot)
 		if err == nil {
-			defer func() { _ = tw.close() }()
-			scan(fullScan())
-			watchLoop(ctx, cfg, tw, scan)
-			slog.Info("ingest worker stopped")
-			return
+			err = watchLoop(ctx, cfg, tw, scan)
+			_ = tw.close()
+			if ctx.Err() != nil {
+				slog.Info("ingest worker stopped")
+				return
+			}
 		}
+		// Without complete watch coverage new footage could go unnoticed, so
+		// poll instead (starting with a full scan).
 		slog.Warn("ingest: cannot watch footage tree, falling back to polling "+
 			"(if this is ENOSPC, raise fs.inotify.max_user_watches)",
 			"err", err)
@@ -132,34 +140,63 @@ type scanCounts struct {
 	trackPoints int64
 }
 
-// runScan walks the whole footage tree and ingests everything in it.
-func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64) (scanCounts, error) {
+// runScan walks the whole footage tree and ingests everything in it. failed
+// holds the folders and clips that could not be ingested.
+func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64) (scanCounts, *dirtySet, error) {
 	root := detectRoot(cfg.VideoRoot)
 	events, recentAbs, err := walkFolders(root, cfg.VideoRoot)
 	if err != nil {
-		return scanCounts{}, err
+		return scanCounts{}, fullScan(), err
 	}
-	return ingestFolders(ctx, cfg, pool, carID, events, recentAbs, nil)
+	return ingestFolders(ctx, cfg, pool, carID, scanTarget{
+		events: events, recentAbs: recentAbs, wholeTree: true,
+	})
 }
 
-// ingestFolders ingests the given event folders and, when recentAbs is set, the
-// RecentClips clips that recentFilter accepts (all of them if it is nil).
-func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64,
-	events []eventFolder, recentAbs string, recentFilter func(clip) bool) (scanCounts, error) {
+// scanTarget is what one scan ingests.
+type scanTarget struct {
+	events      []eventFolder
+	recentAbs   string          // the RecentClips directory; "" = none
+	recentNames map[string]bool // RecentClips file names to ingest; nil = all
+	// wholeTree means the scan saw every folder, so the camera set it found is
+	// complete and may lower the car's hardware generation as well as raise it.
+	wholeTree bool
+}
+
+// ingestFolders ingests t and returns what failed, so it can be retried.
+func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, t scanTarget) (scanCounts, *dirtySet, error) {
 	var counts scanCounts
 	allCameras := map[string]bool{}
 	var camMu sync.Mutex
+	failed := newDirtySet()
+	var failMu sync.Mutex
+	failClip := func(cl clip) {
+		failMu.Lock()
+		defer failMu.Unlock()
+		failed.recentDir = t.recentAbs
+		for _, s := range cl.segments {
+			failed.recent[filepath.Base(s.absPath)] = true
+		}
+	}
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(cfg.IngestConcurrency)
 
 	// Process event folders (SavedClips + SentryClips)
-	for _, ef := range events {
+	for _, ef := range t.events {
 		g.Go(func() error {
 			tp, cams, proc, err2 := processEventFolder(gctx, cfg, pool, carID, ef)
+			camMu.Lock()
+			for c := range cams {
+				allCameras[c] = true
+			}
+			camMu.Unlock()
 			if err2 != nil {
-				slog.Warn("ingest: clip error", "folder", ef.relPath, "err", err2)
+				slog.Warn("ingest: event folder error", "folder", ef.relPath, "err", err2)
 				atomic.AddInt64(&counts.errored, 1)
+				failMu.Lock()
+				failed.events[ef.absPath] = ef
+				failMu.Unlock()
 				return nil // log-and-continue
 			}
 			atomic.AddInt64(&counts.trackPoints, int64(tp))
@@ -168,20 +205,25 @@ func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, 
 			} else {
 				atomic.AddInt64(&counts.skipped, 1)
 			}
-			camMu.Lock()
-			for c := range cams {
-				allCameras[c] = true
-			}
-			camMu.Unlock()
 			return nil
 		})
 	}
 
 	// Process RecentClips if present
-	if recentAbs != "" {
-		segs, cams, err2 := readSegments(recentAbs, cfg.VideoRoot)
+	if t.recentAbs != "" {
+		segs, cams, err2 := readSegments(t.recentAbs, cfg.VideoRoot)
 		if err2 != nil {
 			slog.Warn("ingest: RecentClips read error", "err", err2)
+			failMu.Lock()
+			if t.recentNames == nil {
+				failed.full = true
+			} else {
+				failed.recentDir = t.recentAbs
+				for n := range t.recentNames {
+					failed.recent[n] = true
+				}
+			}
+			failMu.Unlock()
 		} else {
 			camMu.Lock() // event-folder goroutines may already be adding cameras
 			for c := range cams {
@@ -189,7 +231,7 @@ func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, 
 			}
 			camMu.Unlock()
 			for _, cl := range groupClips(segs) {
-				if recentFilter != nil && !recentFilter(cl) {
+				if t.recentNames != nil && !clipNamed(cl, t.recentNames) {
 					continue
 				}
 				g.Go(func() error {
@@ -197,6 +239,7 @@ func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, 
 					if err3 != nil {
 						slog.Warn("ingest: recent clip error", "clip_ts", cl.ts, "err", err3)
 						atomic.AddInt64(&counts.errored, 1)
+						failClip(cl)
 						return nil
 					}
 					atomic.AddInt64(&counts.trackPoints, int64(tp))
@@ -212,17 +255,35 @@ func ingestFolders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, 
 	}
 
 	if err := g.Wait(); err != nil {
-		return counts, err
+		return counts, failed, err
 	}
 
-	// Update hw_generation on the car row if the camera set is now known.
+	// Update hw_generation on the car row if the camera set is now known. A
+	// partial scan only sees some cameras, so it may raise the generation but
+	// never lower it.
 	if len(allCameras) > 0 {
-		if err := updateCarHW(ctx, pool, carID, hwGeneration(allCameras)); err != nil {
+		var err error
+		if t.wholeTree {
+			err = updateCarHW(ctx, pool, carID, hwGeneration(allCameras))
+		} else {
+			err = raiseCarHW(ctx, pool, carID, hwGeneration(allCameras))
+		}
+		if err != nil {
 			slog.Warn("ingest: updateCarHW error", "err", err)
 		}
 	}
 
-	return counts, nil
+	return counts, failed, nil
+}
+
+// clipNamed reports whether any of cl's files is in names.
+func clipNamed(cl clip, names map[string]bool) bool {
+	for _, s := range cl.segments {
+		if names[filepath.Base(s.absPath)] {
+			return true
+		}
+	}
+	return false
 }
 
 // processEventFolder handles one SavedClips/SentryClips folder.
@@ -285,10 +346,14 @@ func processEventFolder(ctx context.Context, cfg *config.Config, pool *pgxpool.P
 	clips := groupClips(segs)
 	totalTP := 0
 	proc := false
+	var clipErr error // first clip failure; the rest of the folder still runs
 	for _, cl := range clips {
 		tp, p, err2 := processClip(ctx, cfg, pool, carID, ef.kind, &eventID, cl)
 		if err2 != nil {
 			slog.Warn("ingest: clip error", "folder", ef.relPath, "clip_ts", cl.ts, "err", err2)
+			if clipErr == nil {
+				clipErr = err2
+			}
 			continue
 		}
 		totalTP += tp
@@ -296,7 +361,7 @@ func processEventFolder(ctx context.Context, cfg *config.Config, pool *pgxpool.P
 			proc = true
 		}
 	}
-	return totalTP, cams, proc, nil
+	return totalTP, cams, proc, clipErr
 }
 
 // processClip processes one clip (all its camera segments) in a single transaction.
