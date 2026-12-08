@@ -163,8 +163,12 @@ func TestSchemaCoreQuery(t *testing.T) {
 	}
 	plan := strings.Join(planLines, "\n")
 
-	if !strings.Contains(plan, "track_points_ts_idx") {
-		t.Fatalf("EXPLAIN plan does not reference track_points_ts_idx:\n%s", plan)
+	// Either timestamp index serves this query; which one the planner picks
+	// depends on the table's statistics (on a reused database with an empty
+	// track_points it was track_points_car_ts_idx), so only a sequential scan
+	// is a failure.
+	if !strings.Contains(plan, "track_points_ts_idx") && !strings.Contains(plan, "track_points_car_ts_idx") {
+		t.Fatalf("EXPLAIN plan uses no timestamp index on track_points:\n%s", plan)
 	}
 	if strings.Contains(plan, "Seq Scan on track_points") {
 		t.Fatalf("EXPLAIN plan contains sequential scan on track_points:\n%s", plan)
