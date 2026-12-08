@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
 import { formatLocalTime } from '@/lib/datetime'
 import { groupClips, type EventEntry } from '@/lib/clipGroups'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const store = useBrowseStore()
 const router = useRouter()
@@ -44,19 +45,7 @@ function eventHasSelected(ev: EventEntry): boolean {
 // ── infinite scroll ───────────────────────────────────────────────────────────
 
 const sentinel = ref<HTMLElement | null>(null)
-let observer: IntersectionObserver | null = null
-
-onMounted(() => {
-  observer = new IntersectionObserver(
-    (entries) => {
-      if (entries[0].isIntersecting) store.loadMoreClips()
-    },
-    { threshold: 0.1 },
-  )
-  if (sentinel.value) observer.observe(sentinel.value)
-})
-
-onUnmounted(() => observer?.disconnect())
+useInfiniteScroll(sentinel, () => store.loadMoreClips(), () => store.clips.length)
 
 // ── interactions ────────────────────────────────────────────────────────────
 
