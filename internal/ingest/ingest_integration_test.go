@@ -3,97 +3,15 @@
 package ingest
 
 import (
-	"bytes"
-	"context"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/jacobalberty/dashmap/internal/config"
-	"github.com/jacobalberty/dashmap/internal/db"
-	"github.com/jacobalberty/dashmap/internal/pb"
 	"github.com/jacobalberty/dashmap/internal/sei"
+	"github.com/jacobalberty/dashmap/internal/sei/seitest"
 )
-
-// buildSEIMP4 builds a minimal MP4 with ftyp + moov(mdhd+stts) + mdat containing
-// n SEI NALs each carrying a pb.SeiMetadata with the given lat/lon.
-func buildSEIMP4(t *testing.T, n int, lat, lon float64) []byte {
-	t.Helper()
-	// Reuse helpers from sei package test via local duplicates (different package).
-
-	makeBox := func(name string, payload []byte) []byte {
-		size := 8 + len(payload)
-		b := make([]byte, size)
-		binary.BigEndian.PutUint32(b[0:4], uint32(size))
-		copy(b[4:8], name)
-		copy(b[8:], payload)
-		return b
-	}
-
-	// mdhd version 0: flags(3)+creation(4)+modification(4)+timescale(4)+duration(4) = 20 payload bytes after version byte
-	timescale := uint32(36000)
-	frameDelta := uint32(1000) // 36 fps
-	frameCount := uint32(n)
-	duration := frameCount * frameDelta
-	mdhdPayload := []byte{
-		0, 0, 0, 0, // version+flags
-		0, 0, 0, 0, 0, 0, 0, 0, // creation+modification
-		byte(timescale >> 24), byte(timescale >> 16), byte(timescale >> 8), byte(timescale),
-		byte(duration >> 24), byte(duration >> 16), byte(duration >> 8), byte(duration),
-	}
-	mdhd := makeBox("mdhd", mdhdPayload)
-
-	sttsPayload := []byte{
-		0, 0, 0, 0, // version+flags
-		0, 0, 0, 1, // entry_count=1
-		byte(frameCount >> 24), byte(frameCount >> 16), byte(frameCount >> 8), byte(frameCount),
-		byte(frameDelta >> 24), byte(frameDelta >> 16), byte(frameDelta >> 8), byte(frameDelta),
-	}
-	stts := makeBox("stts", sttsPayload)
-	stbl := makeBox("stbl", stts)
-	minf := makeBox("minf", stbl)
-	mdia := makeBox("mdia", append(mdhd, minf...))
-	trak := makeBox("trak", mdia)
-	moov := makeBox("moov", trak)
-
-	// mdat: n SEI NALs
-	var mdatPayload []byte
-	for i := range n {
-		m := &pb.SeiMetadata{
-			FrameSeqNo:   uint64(i),
-			LatitudeDeg:  lat,
-			LongitudeDeg: lon,
-			GearState:    pb.SeiMetadata_GEAR_DRIVE,
-			Version:      1,
-		}
-		raw, err := proto.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// NAL: type=6 subtype=5, then payload-size byte, 3×0x42, 0x69, proto, stop
-		body := []byte{0x06, 0x05, byte(len(raw) + 5), 0x42, 0x42, 0x42, 0x69}
-		body = append(body, raw...)
-		body = append(body, 0x80)
-		nal := make([]byte, 4+len(body))
-		binary.BigEndian.PutUint32(nal[:4], uint32(len(body)))
-		copy(nal[4:], body)
-		mdatPayload = append(mdatPayload, nal...)
-	}
-	mdat := makeBox("mdat", mdatPayload)
-
-	ftyp := makeBox("ftyp", []byte("isom"))
-	var out bytes.Buffer
-	out.Write(ftyp)
-	out.Write(moov)
-	out.Write(mdat)
-	return out.Bytes()
-}
 
 // buildVideoRoot builds a synthetic VIDEO_ROOT for one saved event folder:
 //   - SavedClips/<folder>/event.json
@@ -126,14 +44,14 @@ func buildVideoRoot(t *testing.T) (videoRoot string, folderTS, clipTS, clip2TS t
 	}
 
 	// clip1-front: SEI MP4 with 72 frames = 2 seconds at 36fps → 2 track points
-	mp4 := buildSEIMP4(t, 72, lat, lon)
+	mp4 := seitest.TrackMP4(72, lat, lon)
 	name1 := clipTS.Format("2006-01-02_15-04-05") + "-front.mp4"
 	if err := os.WriteFile(filepath.Join(folderAbs, name1), mp4, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// clip1-back: no SEI
 	name1b := clipTS.Format("2006-01-02_15-04-05") + "-back.mp4"
-	noSEI := buildEmptyMP4(t)
+	noSEI := seitest.EmptyMP4()
 	if err := os.WriteFile(filepath.Join(folderAbs, name1b), noSEI, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -144,39 +62,6 @@ func buildVideoRoot(t *testing.T) (videoRoot string, folderTS, clipTS, clip2TS t
 	}
 
 	return root, folderTS, clipTS, clip2TS, lat, lon
-}
-
-func buildEmptyMP4(t *testing.T) []byte {
-	t.Helper()
-	makeBox := func(name string, payload []byte) []byte {
-		size := 8 + len(payload)
-		b := make([]byte, size)
-		binary.BigEndian.PutUint32(b[0:4], uint32(size))
-		copy(b[4:8], name)
-		copy(b[8:], payload)
-		return b
-	}
-	ftyp := makeBox("ftyp", []byte("isom"))
-	mdat := makeBox("mdat", nil)
-	return append(ftyp, mdat...)
-}
-
-func connectTestDB(t *testing.T) (*pgxpool.Pool, context.Context) {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Fatal("DATABASE_URL required for integration tests")
-	}
-	ctx := context.Background()
-	if err := db.Migrate(ctx, dsn); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	pool, err := db.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(func() { pool.Close() })
-	return pool, ctx
 }
 
 func TestIngest_SyntheticVideoRoot(t *testing.T) {

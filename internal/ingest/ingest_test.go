@@ -19,8 +19,8 @@ import (
 
 func TestParseSegment_Valid(t *testing.T) {
 	cases := []struct {
-		name   string
-		wantTs string
+		name    string
+		wantTs  string
 		wantCam string
 	}{
 		{"2026-05-29_09-49-34-front.mp4", "2026-05-29T09:49:34Z", "front"},
@@ -297,22 +297,22 @@ func TestDownsample_Empty(t *testing.T) {
 func TestDownsample_FieldMapping(t *testing.T) {
 	clipTS := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	m := &pb.SeiMetadata{
-		FrameSeqNo:              0,
-		LatitudeDeg:             30.41,
-		LongitudeDeg:            -91.09,
-		VehicleSpeedMps:         11.16,
-		HeadingDeg:              21.5,
-		GearState:               pb.SeiMetadata_GEAR_DRIVE,
-		AutopilotState:          pb.SeiMetadata_TACC,
-		BlinkerOnLeft:           true,
-		BlinkerOnRight:          false,
-		BrakeApplied:            false,
+		FrameSeqNo:               0,
+		LatitudeDeg:              30.41,
+		LongitudeDeg:             -91.09,
+		VehicleSpeedMps:          11.16,
+		HeadingDeg:               21.5,
+		GearState:                pb.SeiMetadata_GEAR_DRIVE,
+		AutopilotState:           pb.SeiMetadata_TACC,
+		BlinkerOnLeft:            true,
+		BlinkerOnRight:           false,
+		BrakeApplied:             false,
 		AcceleratorPedalPosition: 0.3,
-		SteeringWheelAngle:      5.1,
-		LinearAccelerationMps2X: 0.1,
-		LinearAccelerationMps2Y: 0.2,
-		LinearAccelerationMps2Z: 9.8,
-		Version:                 1,
+		SteeringWheelAngle:       5.1,
+		LinearAccelerationMps2X:  0.1,
+		LinearAccelerationMps2Y:  0.2,
+		LinearAccelerationMps2Z:  9.8,
+		Version:                  1,
 	}
 	rows := downsample([]*pb.SeiMetadata{m}, clipTS, 36, 1.0)
 	if len(rows) != 1 {
