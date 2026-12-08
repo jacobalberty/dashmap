@@ -272,21 +272,24 @@ async function onClusterClick(e: maplibregl.MapMouseEvent) {
   if (!clusterId) return
   const src = map.getSource(MARKERS_SRC) as maplibregl.GeoJSONSource
 
-  // Check if we can zoom further.
-  const zoom = await new Promise<number>((res) => src.getClusterExpansionZoom(clusterId, (_, z) => res(z ?? 20)))
-  if (zoom <= map.getMaxZoom()) {
-    map.easeTo({ center: (features[0].geometry as GeoJSON.Point).coordinates as [number, number], zoom })
-    return
-  }
-
-  // At max zoom — spiderfy co-located leaves.
-  const leaves = await new Promise<ClipMarker[]>((res) =>
-    src.getClusterLeaves(clusterId, 40, 0, (_, f) => {
-      res((f ?? []).map((feat) => feat.properties as unknown as ClipMarker))
-    }),
-  )
   const center = (features[0].geometry as GeoJSON.Point).coordinates as [number, number]
-  openSpider(center, leaves)
+  try {
+    // Zoom in while the cluster can still split; at max zoom, spiderfy its
+    // co-located leaves instead.
+    const zoom = await src.getClusterExpansionZoom(clusterId)
+    if (!map) return // unmounted while waiting on the worker
+    if (zoom <= map.getMaxZoom()) {
+      map.easeTo({ center, zoom })
+      return
+    }
+    const leaves = (await src.getClusterLeaves(clusterId, 40, 0)).map(
+      (feat) => feat.properties as unknown as ClipMarker,
+    )
+    if (map) openSpider(center, leaves)
+  } catch (err) {
+    // The source can be replaced (new data) while a request is in flight.
+    console.warn('cluster lookup failed', err)
+  }
 }
 
 function onMarkerClick(e: maplibregl.MapMouseEvent) {
