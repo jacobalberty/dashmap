@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ClipKind mirrors the DB check constraint values.
@@ -100,6 +101,11 @@ func walkFolders(root, videoRoot string) (folders, error) {
 			return folders{}, err
 		}
 		for _, e := range entries {
+			// Hidden entries (e.g. a ".staging" dir) are never event folders:
+			// their names are not timestamps, and the watcher ignores them.
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
 			abs := filepath.Join(pair.dir, e.Name())
 			// statDir follows symlinks, so symlinked dirs are included.
 			ok, err := statDir(abs)

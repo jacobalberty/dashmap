@@ -574,3 +574,71 @@ func TestWatchLoop_LayoutDirectoryRemoved(t *testing.T) {
 		t.Errorf("watchLoop error = %v, want nil", err)
 	}
 }
+
+func TestDirtySet_MergeRecentFromAnotherDir(t *testing.T) {
+	recent := func(dir, name string) *dirtySet {
+		d := newDirtySet()
+		d.addRecent(dir, name)
+		return d
+	}
+	same := recent("/v/RecentClips", "a-front.mp4")
+	same.merge(recent("/v/RecentClips", "b-front.mp4"))
+	if same.full || len(same.recent) != 2 {
+		t.Errorf("same dir: full = %v, recent = %v; want an incremental set of both", same.full, same.recent)
+	}
+
+	// A failed batch from before RecentClips moved into TeslaCam/ meets one
+	// from after: the names cannot be read from either directory alone.
+	moved := recent("/v/RecentClips", "a-front.mp4")
+	moved.merge(recent("/v/TeslaCam/RecentClips", "b-front.mp4"))
+	if !moved.full {
+		t.Error("different dirs: full = false, want a full scan")
+	}
+}
+
+func TestWalkFolders_SkipsHidden(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips", ".staging"))
+	ok := filepath.Join(root, "SavedClips", "2026-01-02_12-00-00")
+	mkdir(t, ok)
+	f, err := walkFolders(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.events) != 1 || f.events[0].absPath != ok || len(f.unreadable) != 0 {
+		t.Errorf("folders = %+v, want just %s", f, ok)
+	}
+}
+
+// TestWatchLoop_HiddenDirRenamed renames a pre-existing hidden staging folder
+// to its final name and checks that files landing in it afterwards are
+// reported under that name.
+func TestWatchLoop_HiddenDirRenamed(t *testing.T) {
+	root := t.TempDir()
+	staging := filepath.Join(root, "SavedClips", ".staging")
+	mkdir(t, staging)
+	f := &fakeScan{calls: make(chan *dirtySet, 20)}
+	stop := startWatchLoop(t, root, f)
+	if d := f.next(t); !d.full {
+		t.Fatalf("first scan = %s, want the initial full scan", d.scope())
+	}
+
+	folder := filepath.Join(root, "SavedClips", "2026-01-02_12-00-00")
+	if err := os.Rename(staging, folder); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.next(t); d.full {
+		t.Fatalf("after the rename: got a full scan, want the new folder")
+	} else if _, ok := d.events[folder]; !ok {
+		t.Fatalf("after the rename: events = %v, want %s", d.events, folder)
+	}
+
+	write(t, filepath.Join(folder, "2026-01-02_11-59-00-front.mp4"))
+	d := f.next(t)
+	if _, ok := d.events[folder]; !ok || len(d.events) != 1 {
+		t.Fatalf("file in renamed folder: events = %v, want just %s", d.events, folder)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("watchLoop error = %v, want nil", err)
+	}
+}

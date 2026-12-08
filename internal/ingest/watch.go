@@ -66,12 +66,21 @@ func fullScan() *dirtySet {
 func (d *dirtySet) merge(o *dirtySet) {
 	d.full = d.full || o.full
 	maps.Copy(d.events, o.events)
-	if len(o.recent) > 0 {
-		d.recentDir = o.recentDir
-		for k := range o.recent {
-			d.recent[k] = true
-		}
+	for name := range o.recent {
+		d.addRecent(o.recentDir, name)
 	}
+}
+
+// addRecent records a RecentClips file name. Names only mean something in
+// one directory, so if the set already names files in another (the layout
+// moved, e.g. RecentClips into TeslaCam/), it falls back to a full scan
+// rather than looking for one directory's files in the other.
+func (d *dirtySet) addRecent(dir, name string) {
+	if len(d.recent) > 0 && d.recentDir != dir {
+		d.full = true
+	}
+	d.recentDir = dir
+	d.recent[name] = true
 }
 
 func (d *dirtySet) empty() bool {
@@ -248,8 +257,7 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 		if len(parts) != 2 {
 			return false, nil
 		}
-		d.recentDir = filepath.Join(tw.root, parts[0])
-		d.recent[parts[1]] = true
+		d.addRecent(filepath.Join(tw.root, parts[0]), parts[1])
 		return true, nil
 	}
 
