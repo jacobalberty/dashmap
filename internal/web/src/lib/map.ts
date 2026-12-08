@@ -1,7 +1,15 @@
 import * as maplibregl from 'maplibre-gl'
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import { Protocol } from 'pmtiles'
 import { layers as basemapLayers, namedFlavor } from '@protomaps/basemaps'
 import type { StyleSpecification } from 'maplibre-gl'
+
+// By default maplibre-gl loads its worker from `./maplibre-gl-worker.mjs`
+// next to its own module, which does not exist once Vite has bundled maplibre
+// into assets/index-*.js. This is maplibre's documented Vite setup: `?worker&url`
+// has Vite build the worker as its own hashed asset, and setWorkerUrl points
+// maplibre at it. See https://maplibre.org/maplibre-gl-js/docs/ (ESM > Vite).
+maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
 let protocolRegistered = false
 
