@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/query"
 )
 
@@ -230,7 +231,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, err := s.deps.Querier.Status(r.Context(), carID, key, 2*s.deps.Cfg.ScanInterval)
+	// The worker heartbeats every config.WorkerHeartbeat; allow a couple missed.
+	st, err := s.deps.Querier.Status(r.Context(), carID, key, 3*config.WorkerHeartbeat)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return

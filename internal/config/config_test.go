@@ -9,7 +9,7 @@ import (
 func TestLoadDefaults(t *testing.T) {
 	// Clear relevant env vars so defaults apply.
 	for _, k := range []string{
-		"HTTP_ADDR", "DATABASE_URL", "VIDEO_ROOT", "DEFAULT_FPS", "SCAN_INTERVAL", "LOG_LEVEL", "LOG_FORMAT", "AUTO_MIGRATE",
+		"HTTP_ADDR", "DATABASE_URL", "VIDEO_ROOT", "DEFAULT_FPS", "SCAN_INTERVAL", "WATCH", "WATCH_DEBOUNCE", "LOG_LEVEL", "LOG_FORMAT", "AUTO_MIGRATE",
 		"ZIP_COMPRESSION", "TRACK_GAP", "TRACK_SIMPLIFY_M", "TRACK_MAX_POINTS", "CLIP_MARKERS_MAX", "CLIPS_DEFAULT_LIMIT", "CLIPS_MAX_LIMIT",
 	} {
 		_ = os.Unsetenv(k)
@@ -26,8 +26,14 @@ func TestLoadDefaults(t *testing.T) {
 	if c.DefaultFPS != 36 {
 		t.Errorf("DefaultFPS = %v, want 36", c.DefaultFPS)
 	}
-	if c.ScanInterval != 5*time.Minute {
-		t.Errorf("ScanInterval = %v, want 5m", c.ScanInterval)
+	if !c.Watch {
+		t.Error("Watch = false, want true")
+	}
+	if c.ScanInterval != 0 {
+		t.Errorf("ScanInterval = %v, want 0 (no periodic rescan while watching)", c.ScanInterval)
+	}
+	if c.WatchDebounce != 30*time.Second {
+		t.Errorf("WatchDebounce = %v, want 30s", c.WatchDebounce)
 	}
 	if c.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want info", c.LogLevel)
@@ -100,6 +106,23 @@ func TestLoadInvalidTrackMaxPoints(t *testing.T) {
 	t.Setenv("TRACK_MAX_POINTS", "0")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil, want error for non-positive TRACK_MAX_POINTS")
+	}
+}
+
+func TestLoadScanIntervalWithoutWatch(t *testing.T) {
+	t.Setenv("WATCH", "false")
+	t.Setenv("SCAN_INTERVAL", "")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if c.ScanInterval != 5*time.Minute {
+		t.Errorf("ScanInterval = %v, want 5m when polling", c.ScanInterval)
+	}
+
+	t.Setenv("SCAN_INTERVAL", "0")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil, want error for SCAN_INTERVAL=0 with WATCH=false")
 	}
 }
 

@@ -42,7 +42,6 @@ services:
     environment:
       DATABASE_URL: postgres://dashmap:dashmap@postgres:5432/dashmap?sslmode=disable
       VIDEO_ROOT: /footage
-      SCAN_INTERVAL: 5m
       LOG_FORMAT: json
     volumes:
       - /tmp/dashmap-footage:/footage

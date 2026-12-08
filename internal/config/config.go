@@ -8,12 +8,18 @@ import (
 	"time"
 )
 
+// WorkerHeartbeat is how often the ingest worker records that it is alive. The
+// API reports the worker as live while the last heartbeat is recent.
+const WorkerHeartbeat = time.Minute
+
 type Config struct {
 	HTTPAddr          string
 	DatabaseURL       string
 	VideoRoot         string
 	DefaultFPS        float64
-	ScanInterval      time.Duration
+	ScanInterval      time.Duration // periodic full rescan; 0 = never (watch mode only)
+	Watch             bool          // re-ingest on filesystem events instead of polling
+	WatchDebounce     time.Duration // quiet period after the last event before ingesting
 	LogLevel          string
 	LogFormat         string
 	AutoMigrate       bool
@@ -55,11 +61,31 @@ func Load() (*Config, error) {
 	}
 	c.DefaultFPS = fps
 
-	interval, err := time.ParseDuration(getEnv("SCAN_INTERVAL", "5m"))
+	c.Watch = getEnvBool("WATCH", true)
+
+	// With watching on, a periodic full rescan is only a safety net, so it is off
+	// unless asked for; when polling it is the only way new footage is found.
+	defInterval := "5m"
+	if c.Watch {
+		defInterval = "0"
+	}
+	interval, err := time.ParseDuration(getEnv("SCAN_INTERVAL", defInterval))
 	if err != nil {
 		return nil, fmt.Errorf("invalid SCAN_INTERVAL: %w", err)
 	}
+	if interval < 0 || (interval == 0 && !c.Watch) {
+		return nil, fmt.Errorf("invalid SCAN_INTERVAL %q: must be > 0 (or 0 to disable when WATCH=true)", interval)
+	}
 	c.ScanInterval = interval
+
+	debounce, err := time.ParseDuration(getEnv("WATCH_DEBOUNCE", "30s"))
+	if err != nil {
+		return nil, fmt.Errorf("invalid WATCH_DEBOUNCE: %w", err)
+	}
+	if debounce <= 0 {
+		return nil, fmt.Errorf("invalid WATCH_DEBOUNCE %q: must be > 0", debounce)
+	}
+	c.WatchDebounce = debounce
 
 	seiRate, err := strconv.ParseFloat(getEnv("SEI_SAMPLE_RATE", "1.0"), 64)
 	if err != nil {

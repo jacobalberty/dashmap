@@ -115,7 +115,8 @@ func readSegments(dirAbs, videoRoot string) ([]segment, map[string]bool, error) 
 			absPath: abs,
 			relPath: filepath.ToSlash(rel),
 			size:    fi.Size(),
-			mtime:   fi.ModTime().UTC(),
+			// Postgres keeps microseconds, so compare at that precision.
+			mtime: fi.ModTime().UTC().Truncate(time.Microsecond),
 		})
 		cameras[camera] = true
 	}

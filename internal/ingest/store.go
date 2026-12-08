@@ -2,20 +2,59 @@ package ingest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/jacobalberty/dashmap/internal/sei"
 )
 
-// segmentState holds the DB-persisted state used for idempotency decisions.
-type segmentState struct {
-	id                  int64
-	sizBytes            *int64
-	fileMtime           *time.Time
+// knownSegment is what the database has recorded for one segment file, used
+// to tell whether a clip has to be processed again.
+type knownSegment struct {
+	size                *int64
+	mtime               *time.Time
 	seiRateHz           *float32
 	seiExtractorVersion *int32
-	hasSEI              bool
+}
+
+// matches reports whether s is the same file the row was recorded from.
+func (k knownSegment) matches(s segment) bool {
+	return k.size != nil && *k.size == s.size && k.mtime != nil && k.mtime.Equal(s.mtime)
+}
+
+// extracted reports whether SEI was extracted from this file with the current
+// extractor at rateHz.
+func (k knownSegment) extracted(rateHz float64) bool {
+	return k.seiExtractorVersion != nil && *k.seiExtractorVersion >= sei.ExtractorVersion &&
+		k.seiRateHz != nil && float64(*k.seiRateHz) == rateHz
+}
+
+// loadSegments returns every segment recorded for the car, keyed by rel_path.
+func loadSegments(ctx context.Context, pool *pgxpool.Pool, carID int64) (map[string]knownSegment, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT s.rel_path, s.size_bytes, s.file_mtime, s.sei_rate_hz, s.sei_extractor_version
+		FROM segments s JOIN clips c ON c.id = s.clip_id
+		WHERE c.car_id = $1`,
+		carID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	known := map[string]knownSegment{}
+	for rows.Next() {
+		var rel string
+		var k knownSegment
+		if err := rows.Scan(&rel, &k.size, &k.mtime, &k.seiRateHz, &k.seiExtractorVersion); err != nil {
+			return nil, err
+		}
+		known[rel] = k
+	}
+	return known, rows.Err()
 }
 
 // upsertCar upserts a car row by key and returns its id.
@@ -41,6 +80,19 @@ func markScanStarted(ctx context.Context, pool *pgxpool.Pool, carID int64) error
 		ON CONFLICT (car_id) DO UPDATE
 		  SET last_scan_started_at = now(),
 		      updated_at           = now()`,
+		carID,
+	)
+	return err
+}
+
+// touchIngestState records that the worker is alive; the API derives liveness
+// from updated_at.
+func touchIngestState(ctx context.Context, pool *pgxpool.Pool, carID int64) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO ingest_state (car_id, updated_at)
+		VALUES ($1, now())
+		ON CONFLICT (car_id) DO UPDATE
+		  SET updated_at = now()`,
 		carID,
 	)
 	return err
@@ -73,36 +125,79 @@ func updateCarHW(ctx context.Context, pool *pgxpool.Pool, carID int64, hwGen str
 	return err
 }
 
-// upsertEventWithKind is like upsertEvent but accepts an explicit kind.
-func upsertEventWithKind(ctx context.Context, tx pgx.Tx, carID int64, kind ClipKind, folderRelPath string, ev *parsedEvent, folderTS time.Time, thumbRelPath *string) (int64, error) {
-	var id int64
-	err := tx.QueryRow(ctx, `
-		INSERT INTO events (car_id, event_ts, folder_ts, kind, city, est_lat, est_lon, reason, camera, folder_rel_path, thumb_rel_path, raw)
-		VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, $7, NULLIF($8,''), NULLIF($9,''), $10, $11, $12::jsonb)
-		ON CONFLICT (folder_rel_path) DO UPDATE
-		  SET event_ts       = EXCLUDED.event_ts,
-		      city           = EXCLUDED.city,
-		      est_lat        = EXCLUDED.est_lat,
-		      est_lon        = EXCLUDED.est_lon,
-		      reason         = EXCLUDED.reason,
-		      camera         = EXCLUDED.camera,
-		      thumb_rel_path = EXCLUDED.thumb_rel_path,
-		      raw            = EXCLUDED.raw
-		RETURNING id`,
-		carID,
-		ev.EventTS,
-		folderTS,
-		string(kind),
-		ev.City,
-		ev.EstLat,
-		ev.EstLon,
-		ev.Reason,
-		ev.Camera,
-		folderRelPath,
-		thumbRelPath,
-		string(ev.Raw),
-	).Scan(&id)
-	return id, err
+// eventRow is one event folder's row, ready to upsert.
+type eventRow struct {
+	folder eventFolder
+	ev     *parsedEvent
+	thumb  *string // thumb.png rel path, if present
+}
+
+// upsertEvents upserts all rows in one round trip and returns their ids keyed
+// by folder rel path. A row whose content is unchanged is not rewritten.
+func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []eventRow) (map[string]int64, error) {
+	ids := map[string]int64{}
+	if len(rows) == 0 {
+		return ids, nil
+	}
+	// Rows the upsert leaves untouched return nothing, so look their ids up.
+	existing, err := pool.Query(ctx, `SELECT folder_rel_path, id FROM events WHERE car_id = $1`, carID)
+	if err != nil {
+		return nil, err
+	}
+	for existing.Next() {
+		var rel string
+		var id int64
+		if err := existing.Scan(&rel, &id); err != nil {
+			existing.Close()
+			return nil, err
+		}
+		ids[rel] = id
+	}
+	existing.Close()
+	if err := existing.Err(); err != nil {
+		return nil, err
+	}
+
+	b := &pgx.Batch{}
+	for _, r := range rows {
+		b.Queue(`
+			INSERT INTO events (car_id, event_ts, folder_ts, kind, city, est_lat, est_lon, reason, camera, folder_rel_path, thumb_rel_path, raw)
+			VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, $7, NULLIF($8,''), NULLIF($9,''), $10, $11, $12::jsonb)
+			ON CONFLICT (folder_rel_path) DO UPDATE
+			  SET event_ts       = EXCLUDED.event_ts,
+			      city           = EXCLUDED.city,
+			      est_lat        = EXCLUDED.est_lat,
+			      est_lon        = EXCLUDED.est_lon,
+			      reason         = EXCLUDED.reason,
+			      camera         = EXCLUDED.camera,
+			      thumb_rel_path = EXCLUDED.thumb_rel_path,
+			      raw            = EXCLUDED.raw
+			  WHERE (events.event_ts, events.city, events.est_lat, events.est_lon, events.reason,
+			         events.camera, events.thumb_rel_path, events.raw)
+			    IS DISTINCT FROM
+			        (EXCLUDED.event_ts, EXCLUDED.city, EXCLUDED.est_lat, EXCLUDED.est_lon, EXCLUDED.reason,
+			         EXCLUDED.camera, EXCLUDED.thumb_rel_path, EXCLUDED.raw)
+			RETURNING id`,
+			carID, r.ev.EventTS, r.folder.folderTS, string(r.folder.kind),
+			r.ev.City, r.ev.EstLat, r.ev.EstLon, r.ev.Reason, r.ev.Camera,
+			r.folder.relPath, r.thumb, string(r.ev.Raw),
+		)
+	}
+	br := pool.SendBatch(ctx, b)
+	defer func() { _ = br.Close() }()
+	for _, r := range rows {
+		var id int64
+		err := br.QueryRow().Scan(&id)
+		switch {
+		case err == nil:
+			ids[r.folder.relPath] = id
+		case errors.Is(err, pgx.ErrNoRows):
+			// Unchanged; its id was loaded above.
+		default:
+			return nil, fmt.Errorf("upsert event %s: %w", r.folder.relPath, err)
+		}
+	}
+	return ids, br.Close()
 }
 
 // upsertClip upserts a clip row and returns its id.
@@ -119,20 +214,19 @@ func upsertClip(ctx context.Context, tx pgx.Tx, carID int64, eventID *int64, kin
 	return id, err
 }
 
-// upsertSegment upserts a segment row and returns its current state (for
-// idempotency checks).
-func upsertSegment(ctx context.Context, tx pgx.Tx, clipID int64, camera, relPath string, size int64, mtime time.Time) (segmentState, error) {
-	var st segmentState
+// upsertSegment upserts a segment row and returns its id.
+func upsertSegment(ctx context.Context, tx pgx.Tx, clipID int64, camera, relPath string, size int64, mtime time.Time) (int64, error) {
+	var id int64
 	err := tx.QueryRow(ctx, `
 		INSERT INTO segments (clip_id, camera, rel_path, size_bytes, file_mtime)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (rel_path) DO UPDATE
 		  SET size_bytes = EXCLUDED.size_bytes,
 		      file_mtime = EXCLUDED.file_mtime
-		RETURNING id, size_bytes, file_mtime, sei_rate_hz, sei_extractor_version, has_sei`,
+		RETURNING id`,
 		clipID, camera, relPath, size, mtime,
-	).Scan(&st.id, &st.sizBytes, &st.fileMtime, &st.seiRateHz, &st.seiExtractorVersion, &st.hasSEI)
-	return st, err
+	).Scan(&id)
+	return id, err
 }
 
 // updateSegmentSEI records SEI extraction provenance and has_sei on a segment.
