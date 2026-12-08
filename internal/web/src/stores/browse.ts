@@ -17,6 +17,9 @@ import {
   monthBoundsUTC,
 } from '@/lib/datetime'
 
+// Clips are listed a page at a time as the list scrolls.
+const CLIP_PAGE_SIZE = 100
+
 export const useBrowseStore = defineStore('browse', () => {
   // ── car ────────────────────────────────────────────────────────────────────
   const cars = ref<Car[]>([])
@@ -129,7 +132,7 @@ export const useBrowseStore = defineStore('browse', () => {
       const [markersRes, trackRes, clipsRes] = await Promise.all([
         getClipMarkers({ from: utc.from, to: utc.to, car }, opts),
         getTrack({ from: utc.from, to: utc.to, car }, opts),
-        getClips({ from: utc.from, to: utc.to, car, limit: 100 }, opts),
+        getClips({ from: utc.from, to: utc.to, car, limit: CLIP_PAGE_SIZE }, opts),
       ])
       if (req.signal.aborted) return
 
@@ -161,7 +164,7 @@ export const useBrowseStore = defineStore('browse', () => {
     const req = rangeReq
     try {
       const res = await getClips(
-        { from: utc.from, to: utc.to, car, limit: 100, offset: clipsOffset.value },
+        { from: utc.from, to: utc.to, car, limit: CLIP_PAGE_SIZE, offset: clipsOffset.value },
         { signal: req.signal },
       )
       if (req.signal.aborted) return

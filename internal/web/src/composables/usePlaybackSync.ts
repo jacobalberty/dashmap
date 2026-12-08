@@ -1,4 +1,5 @@
 import { ref, onUnmounted } from 'vue'
+import { shouldResync } from '@/lib/playback'
 
 // requestVideoFrameCallback is in the DOM lib since TypeScript 4.9 but the
 // @vue/tsconfig dom preset may not expose it; augment here to be safe.
@@ -22,6 +23,10 @@ interface RVFCVideo extends HTMLVideoElement {
 function hasRVFC(v: HTMLVideoElement): v is RVFCVideo {
   return 'requestVideoFrameCallback' in v
 }
+
+// HTMLMediaElement.HAVE_METADATA, spelled out so the composable also runs
+// where the DOM globals don't exist (unit tests in node).
+const HAVE_METADATA = 1
 
 // ── composable ────────────────────────────────────────────────────────────────
 
@@ -55,7 +60,7 @@ export function usePlaybackSync() {
     for (let i = 1; i < videos.length; i++) {
       const v = videos[i]
       if (!v) continue
-      if (Math.abs(v.currentTime - masterT) > 0.1) {
+      if (shouldResync(masterT, v.currentTime)) {
         v.currentTime = masterT
       }
     }
@@ -248,7 +253,7 @@ export function usePlaybackSync() {
     for (const [ev, fn] of masterListeners) masterEl?.removeEventListener(ev, fn)
     masterEl = el
     for (const [ev, fn] of masterListeners) el?.addEventListener(ev, fn)
-    if (el && el.readyState >= HTMLMediaElement.HAVE_METADATA) onMasterMetadata()
+    if (el && el.readyState >= HAVE_METADATA) onMasterMetadata()
   }
 
   // Stops a video that has left the page from buffering in the background.
@@ -281,7 +286,7 @@ export function usePlaybackSync() {
   // Starts playback once the master video has loaded its metadata (or now, if
   // it already has). Used to autoplay the next clip.
   function playWhenReady() {
-    if (masterEl && masterEl.readyState >= HTMLMediaElement.HAVE_METADATA) play()
+    if (masterEl && masterEl.readyState >= HAVE_METADATA) play()
     else playWhenLoaded = true
   }
 

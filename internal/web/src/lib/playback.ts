@@ -306,6 +306,12 @@ export function headingCardinal(deg: number): string {
   return CARDINALS[Math.round((((deg % 360) + 360) % 360) / 45) % 8]
 }
 
-export function shouldResync(masterT: number, slaveT: number, threshold = 0.1): boolean {
+/**
+ * How far (seconds) a camera may drift from the master before it is seeked
+ * back. Small enough to be invisible, large enough not to seek every frame.
+ */
+export const RESYNC_THRESHOLD_S = 0.1
+
+export function shouldResync(masterT: number, slaveT: number, threshold = RESYNC_THRESHOLD_S): boolean {
   return Math.abs(masterT - slaveT) > threshold
 }
