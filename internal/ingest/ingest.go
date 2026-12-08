@@ -135,8 +135,12 @@ func heartbeat(ctx context.Context, pool *pgxpool.Pool, carID int64) {
 	t := time.NewTicker(config.WorkerHeartbeat)
 	defer t.Stop()
 	for {
-		if err := touchIngestState(ctx, pool, carID); err != nil && ctx.Err() == nil {
-			slog.Warn("ingest: heartbeat failed", "err", err)
+		if err := touchIngestState(ctx, pool, carID); err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("ingest: heartbeat failed", "err", err)
+			}
+		} else if err := touchFile(config.WorkerHeartbeatFile()); err != nil {
+			slog.Warn("ingest: cannot write the healthcheck heartbeat file", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -144,6 +148,19 @@ func heartbeat(ctx context.Context, pool *pgxpool.Pool, carID int64) {
 		case <-t.C:
 		}
 	}
+}
+
+// touchFile creates path or updates its modification time.
+func touchFile(path string) error {
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err == nil {
+		return nil
+	}
+	f, err := os.Create(path) //nolint:gosec // G304: fixed path under the temp directory
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 type scanCounts struct {

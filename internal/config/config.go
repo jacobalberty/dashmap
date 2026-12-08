@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -12,6 +13,13 @@ import (
 // WorkerHeartbeat is how often the ingest worker records that it is alive. The
 // API reports the worker as live while the last heartbeat is recent.
 const WorkerHeartbeat = time.Minute
+
+// WorkerHeartbeatFile is touched by the worker on every successful heartbeat.
+// The container healthcheck checks its age, since the worker serves no HTTP.
+// Each container has its own temp directory, so serve never sees it.
+func WorkerHeartbeatFile() string {
+	return filepath.Join(os.TempDir(), "dashmap-worker.heartbeat")
+}
 
 type Config struct {
 	HTTPAddr          string

@@ -88,6 +88,9 @@ func TestWatch_RunIngestsNewFootage(t *testing.T) {
 		WHERE cars.key = $1`, cfg.CarKey).Scan(&heartbeat); err != nil || heartbeat == nil {
 		t.Fatalf("heartbeat: %v %v", heartbeat, err)
 	}
+	if _, err := os.Stat(config.WorkerHeartbeatFile()); err != nil {
+		t.Errorf("healthcheck heartbeat file: %v", err)
+	}
 
 	// A new sentry event lands the way rsync delivers it: folder first, then a
 	// dot-temp file renamed into place.

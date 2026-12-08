@@ -38,7 +38,8 @@ services:
 ```
 
 Migrations run automatically on `serve` (`AUTO_MIGRATE=true`). The image runs as a non-root
-user, has no shell, and its `HEALTHCHECK` runs `/dashmap healthcheck`. There is **no built-in
+user, has no shell, and its `HEALTHCHECK` runs `/dashmap healthcheck`, which probes `/livez` for
+`serve` and checks the worker's heartbeat file for `worker`. There is **no built-in
 authentication**: run it behind a reverse proxy or auth layer and don't expose it publicly.
 
 Run one `worker` per car. A second worker for the same `CAR_KEY` waits on a database lock
