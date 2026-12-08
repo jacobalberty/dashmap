@@ -28,21 +28,21 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, rel string, l
 	}
 }
 
-func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSegmentMedia(w http.ResponseWriter, r *http.Request) {
 	if id, ok := pathID(w, r, "segment_id"); ok {
 		rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
 		s.serveFile(w, r, rel, err, "segment not found", "video/mp4", false)
 	}
 }
 
-func (s *Server) handleDownloadSegment(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSegmentDownload(w http.ResponseWriter, r *http.Request) {
 	if id, ok := pathID(w, r, "segment_id"); ok {
 		rel, err := s.deps.Querier.SegmentRelPath(r.Context(), id)
 		s.serveFile(w, r, rel, err, "segment not found", "video/mp4", true)
 	}
 }
 
-func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleEventThumb(w http.ResponseWriter, r *http.Request) {
 	if id, ok := pathID(w, r, "event_id"); ok {
 		rel, err := s.deps.Querier.EventThumbRelPath(r.Context(), id)
 		s.serveFile(w, r, rel, err, "thumbnail not found", "image/png", false)
@@ -52,7 +52,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 // zipNameLayout names a clip's zip after its timestamp, like Tesla's files.
 const zipNameLayout = "2006-01-02_15-04-05"
 
-func (s *Server) handleDownloadClip(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleClipDownload(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r, "id")
 	if !ok {
 		return

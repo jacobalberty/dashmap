@@ -20,16 +20,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/clip-markers", s.handleClipMarkers)
 	mux.HandleFunc("GET /api/track", s.handleTrack)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
-	mux.HandleFunc("GET /api/media/{segment_id}", s.stream(s.handleMedia))
-	mux.HandleFunc("GET /api/download/{segment_id}", s.stream(s.handleDownloadSegment))
-	mux.HandleFunc("GET /api/download/clip/{id}", s.stream(s.handleDownloadClip))
-	mux.HandleFunc("GET /api/thumb/{event_id}", s.handleThumb)
+	mux.HandleFunc("GET /api/media/{segment_id}", s.stream(s.handleSegmentMedia))
+	mux.HandleFunc("GET /api/download/{segment_id}", s.stream(s.handleSegmentDownload))
+	mux.HandleFunc("GET /api/download/clip/{id}", s.stream(s.handleClipDownload))
+	mux.HandleFunc("GET /api/thumb/{event_id}", s.handleEventThumb)
 	// JSON 404 for any unmatched /api/* path (so it never falls through to the SPA).
 	mux.HandleFunc("GET /api/", s.handleAPINotFound)
 
-	// Basemap: exact path registered unconditionally so it 404s cleanly (not index.html).
+	// Basemap: exact path registered unconditionally so it 404s cleanly (not
+	// index.html). GET patterns also match HEAD.
 	mux.HandleFunc("GET /tiles/basemap.pmtiles", s.stream(s.handleBasemap))
-	mux.HandleFunc("HEAD /tiles/basemap.pmtiles", s.stream(s.handleBasemap))
 
 	// GET only: other methods on an API path then get the mux's 405 instead
 	// of index.html.

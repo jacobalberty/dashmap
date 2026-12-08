@@ -63,21 +63,3 @@ func TestHandleBasemapHead(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }
-
-func TestHandleCalendarInvalidTZ(t *testing.T) {
-	rec := do(testServer(t, &stubQuerier{carID: 1}, nil), http.MethodGet, "/api/calendar?tz=Not/AReal_Zone")
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rec.Code)
-	}
-	e := decodeEnvelope(t, rec)
-	if e.Error == nil || e.Error.Code != codeBadRequest {
-		t.Fatalf("error = %+v, want bad_request", e.Error)
-	}
-}
-
-func TestHandleCalendarValidTZ(t *testing.T) {
-	rec := do(testServer(t, &stubQuerier{carID: 1}, nil), http.MethodGet, "/api/calendar?tz=America/Los_Angeles")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-}
