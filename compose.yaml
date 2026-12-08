@@ -6,7 +6,8 @@ services:
       POSTGRES_USER: dashmap
       POSTGRES_PASSWORD: dashmap
     ports:
-      - "5432:5432"
+      # Bound to localhost: these are development credentials.
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -18,7 +19,8 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      # dashmap has no auth; publish it on other interfaces only behind a proxy.
+      - "127.0.0.1:8080:8080"
     environment:
       DATABASE_URL: postgres://dashmap:dashmap@postgres:5432/dashmap?sslmode=disable
       HTTP_ADDR: ":8080"
