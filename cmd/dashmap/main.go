@@ -80,6 +80,11 @@ func setupLogger(cfg *config.Config) {
 	slog.SetDefault(slog.New(h))
 }
 
+// shutdownTimeout is how long serve waits for in-flight requests on SIGTERM
+// before closing their connections. It stays under Docker's default 10s stop
+// grace period, so the process exits on its own instead of being killed.
+const shutdownTimeout = 7 * time.Second
+
 func runServe(cfg *config.Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -138,7 +143,7 @@ func runServe(cfg *config.Config) {
 		os.Exit(1)
 	}
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {
 		slog.Error("shutdown error", "err", err)
