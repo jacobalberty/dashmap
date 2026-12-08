@@ -153,15 +153,23 @@ func runWorker(cfg *config.Config) {
 		slog.Error("DATABASE_URL is required")
 		os.Exit(1)
 	}
+	if cfg.VideoRoot == "" {
+		slog.Error("VIDEO_ROOT is required")
+		os.Exit(1)
+	}
 
 	pool, err := db.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
 		slog.Error("db connect failed", "err", err)
 		os.Exit(1)
 	}
-	defer pool.Close()
 
-	ingest.Run(ctx, cfg, pool)
+	err = ingest.Run(ctx, cfg, pool)
+	pool.Close()
+	if err != nil {
+		slog.Error("worker failed", "err", err)
+		os.Exit(1)
+	}
 }
 
 func runMigrate(cfg *config.Config) {

@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -423,5 +425,26 @@ func TestDownsample_DropsBadSamples(t *testing.T) {
 	}
 	if got := rows[1].ts.Sub(clipTS); got != 3*time.Second {
 		t.Errorf("last row offset = %v, want 3s", got)
+	}
+}
+
+func TestRetry(t *testing.T) {
+	calls := 0
+	err := retry(context.Background(), 3, func() error {
+		calls++
+		if calls < 2 {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Errorf("err = %v, calls = %d; want success on the second call", err, calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	if err := retry(ctx, 5, func() error { calls++; return errors.New("down") }); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Errorf("cancelled: err = %v, calls = %d; want context.Canceled after one call", err, calls)
 	}
 }

@@ -73,7 +73,12 @@ func TestWatch_RunIngestsNewFootage(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { Run(runCtx, cfg, pool); close(done) }()
+	go func() {
+		if err := Run(runCtx, cfg, pool); err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		close(done)
+	}()
 	t.Cleanup(func() { cancel(); <-done })
 
 	waitFor(t, "initial scan", func() bool { return clipCount(t, ctx, pool, cfg.CarKey) == 2 })
@@ -428,5 +433,15 @@ func TestScan_CancelledScanStopsQuietly(t *testing.T) {
 	n, err := runScan(cctx, cfg, pool, carID, st)
 	if !errors.Is(err, context.Canceled) || n.processed != 0 || n.errored != 0 {
 		t.Errorf("counts %+v, err %v; want no work, no clip errors, context.Canceled", n, err)
+	}
+}
+
+// TestScan_MissingRootFails checks that a VIDEO_ROOT that does not exist (an
+// unmounted drive) fails the scan instead of looking like an empty library.
+func TestScan_MissingRootFails(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	cfg, carID, st := scanCar(t, ctx, pool, filepath.Join(t.TempDir(), "not-mounted"))
+	if _, err := runScan(ctx, cfg, pool, carID, st); err == nil {
+		t.Fatal("runScan succeeded on a missing video root")
 	}
 }

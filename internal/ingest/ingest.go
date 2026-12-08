@@ -32,7 +32,11 @@ import (
 // Without it, or while the tree cannot be watched, it runs every
 // cfg.ScanInterval. A scan that could not ingest everything is retried with
 // backoff.
-func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
+//
+// Run returns nil once ctx is cancelled, or an error if the worker cannot
+// start (the car row cannot be written), so the process can exit non-zero and
+// be restarted.
+func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
 	slog.Info("ingest worker started",
 		"video_root", cfg.VideoRoot,
 		"watch", cfg.Watch,
@@ -40,10 +44,19 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 		"concurrency", cfg.IngestConcurrency,
 	)
 
-	carID, err := upsertCar(ctx, pool, cfg.CarKey, cfg.CarDisplayName, "")
+	var carID int64
+	err := retry(ctx, startupAttempts, func() (err error) {
+		carID, err = upsertCar(ctx, pool, cfg.CarKey, cfg.CarDisplayName, "")
+		if err != nil {
+			slog.Warn("ingest: upsert car failed", "err", err)
+		}
+		return err
+	})
 	if err != nil {
-		slog.Error("ingest: upsert car failed", "err", err)
-		return
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("upsert car: %w", err)
 	}
 
 	go heartbeat(ctx, pool, carID)
@@ -78,6 +91,33 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) {
 
 	watchLoop(ctx, cfg, scan)
 	slog.Info("ingest worker stopped")
+	return nil
+}
+
+// startupAttempts is how many times Run tries to write the car row before
+// giving up: enough to ride out a database that is still starting.
+const startupAttempts = 5
+
+// retry calls fn up to attempts times, waiting 1s, 2s, 4s, ... between tries,
+// and returns its last error. It stops early if ctx is cancelled.
+func retry(ctx context.Context, attempts int, fn func() error) error {
+	wait := time.Second
+	var err error
+	for i := range attempts {
+		if err = fn(); err == nil {
+			return nil
+		}
+		if i == attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+	return err
 }
 
 // heartbeat records every config.WorkerHeartbeat that the worker is alive, so
@@ -163,6 +203,11 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 	}()
 	if err := st.load(ctx, pool, carID); err != nil {
 		return scanCounts{}, err
+	}
+	// A missing root (an unmounted drive) must not look like a library with
+	// no footage in it.
+	if ok, err := statDir(cfg.VideoRoot); err != nil || !ok {
+		return scanCounts{}, fmt.Errorf("video root %q is not a readable directory (err: %v)", cfg.VideoRoot, err)
 	}
 	root := detectRoot(cfg.VideoRoot)
 	events, recentAbs, err := walkFolders(root, cfg.VideoRoot)
