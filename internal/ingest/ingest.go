@@ -119,7 +119,7 @@ type scanState struct {
 	loaded    bool
 	segments  map[string]knownSegment // by rel path
 	eventIDs  map[string]int64        // by folder rel path
-	eventSent map[string]string       // folder rel path -> fingerprint of the row last upserted
+	eventSent map[string]uint64       // folder rel path -> fingerprint of the row last upserted
 	hwGen     string                  // hardware generation last written
 
 	loads          int // times the state was loaded from Postgres
@@ -138,7 +138,7 @@ func (st *scanState) load(ctx context.Context, pool *pgxpool.Pool, carID int64) 
 	if err != nil {
 		return err
 	}
-	st.segments, st.eventIDs, st.eventSent, st.hwGen = segs, ids, map[string]string{}, ""
+	st.segments, st.eventIDs, st.eventSent, st.hwGen = segs, ids, map[string]uint64{}, ""
 	st.loaded = true
 	st.loads++
 	return nil
@@ -195,7 +195,7 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 
 	// Send only event rows that differ from what was last sent.
 	var send []eventRow
-	sent := map[string]string{}
+	sent := map[string]uint64{}
 	for _, r := range eventRows {
 		if fp := r.fingerprint(); st.eventSent[r.folder.relPath] != fp {
 			send = append(send, r)
@@ -416,17 +416,14 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 		if err != nil {
 			return nil, 0, err
 		}
-		k := knownSegment{size: &s.size, mtime: &s.mtime}
+		k := prev[s.relPath] // probing leaves the extraction provenance as it was
+		k.size, k.mtimeMicro = s.size, s.mtime.UnixMicro()
 		if isRep {
 			repID = id
 			err = updateSegmentSEI(ctx, tx, id, result != nil && result.HasSEI, rate, version)
-			k.seiRateHz, k.seiExtractorVersion = &rate, &version
+			k.seiRateHz, k.seiVersion = rate, version
 		} else {
 			err = updateSegmentHasSEI(ctx, tx, id, probed[s.relPath])
-			if old, ok := prev[s.relPath]; ok {
-				// Probing does not change the extraction provenance.
-				k.seiRateHz, k.seiExtractorVersion = old.seiRateHz, old.seiExtractorVersion
-			}
 		}
 		if err != nil {
 			return nil, 0, err
