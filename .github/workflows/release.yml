@@ -111,13 +111,17 @@ jobs:
         env:
           OUTPUT: RELEASE_NOTES.md
 
-      - name: Create GitHub release
+      # Created as a draft: it is published only once the image has been built,
+      # scanned and pushed (the publish job below), so a failed image build
+      # never leaves a public release with no image.
+      - name: Create GitHub release (draft)
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}
           body: ${{ steps.changelog.outputs.content }}
           prerelease: ${{ contains(env.VERSION, '-') }}
+          draft: true
 
   docker:
     name: Build and push image
@@ -129,3 +133,16 @@ jobs:
     uses: ./.github/workflows/docker-publish.yml
     with:
       version: ${{ needs.version.outputs.version }}
+
+  publish:
+    name: Publish release
+    needs: [ version, docker ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
