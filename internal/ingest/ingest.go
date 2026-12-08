@@ -19,7 +19,6 @@ import (
 
 	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/pb"
-	"github.com/jacobalberty/dashmap/internal/sei"
 )
 
 // Run upserts the car and then keeps the database in step with the footage
@@ -307,16 +306,18 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 	// never read st.segments while others update it.
 	type work struct {
 		job     clipJob
+		plan    clipPlan
 		eventID *int64
 		prev    map[string]knownSegment
 	}
 	var todo []work
 	for _, j := range jobs {
-		if clipUpToDate(j.cl, st.segments, cfg.SEISampleRate) {
+		plan := planClip(j.cl, st.segments, cfg.SEISampleRate)
+		if plan.upToDate() {
 			counts.skipped++
 			continue
 		}
-		w := work{job: j, prev: map[string]knownSegment{}}
+		w := work{job: j, plan: plan, prev: map[string]knownSegment{}}
 		if j.folder != "" {
 			id, ok := st.eventIDs[j.folder]
 			if !ok {
@@ -342,7 +343,7 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 			break // shutting down: don't start the rest only to fail them
 		}
 		g.Go(func() error {
-			written, tp, err := processClip(gctx, cfg, pool, carID, w.job.kind, w.eventID, w.job.cl, w.prev)
+			written, tp, err := processClip(gctx, cfg, pool, carID, w.job.kind, w.eventID, w.job.cl, w.plan, w.prev)
 			if err != nil && gctx.Err() != nil {
 				return nil // cancelled mid-clip; not a clip error
 			}
@@ -445,23 +446,6 @@ func prune(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID in
 	return nil
 }
 
-// clipUpToDate reports whether the database already holds cl as it is on disk:
-// every file is recorded with the same size and mtime, and the representative
-// file's SEI was extracted by the current extractor at rateHz.
-func clipUpToDate(cl clip, known map[string]knownSegment, rateHz float64) bool {
-	rep := preferredCamera(cl.segments)
-	for _, s := range cl.segments {
-		k, ok := known[s.relPath]
-		if !ok || !k.matches(s) {
-			return false
-		}
-		if s.camera == rep && !k.extracted(rateHz) {
-			return false
-		}
-	}
-	return true
-}
-
 // readEventRow builds an event folder's row from its event.json and thumb.png.
 // A missing or unreadable event.json gives a minimal row, so every folder has
 // one.
@@ -485,130 +469,6 @@ func readEventRow(ef eventFolder, videoRoot string) eventRow {
 		r.thumb = &s
 	}
 	return r
-}
-
-// processClip records what is new or changed in clip cl since prev (the
-// recorded state of its files) and returns the new recorded state of the files
-// it wrote. The representative camera's SEI is extracted again only if that
-// file is new, changed, or was extracted by an older extractor: when only
-// another camera's file arrives, that file is recorded and probed and the
-// clip's track is left alone. Files are read first, so the transaction only
-// covers the writes.
-func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, kind ClipKind, eventID *int64,
-	cl clip, prev map[string]knownSegment) (written map[string]knownSegment, trackPoints int, _ error) {
-	repCamera := preferredCamera(cl.segments)
-	changed := func(s segment) bool {
-		k, ok := prev[s.relPath]
-		return !ok || !k.matches(s)
-	}
-	var rep *segment
-	for i := range cl.segments {
-		if cl.segments[i].camera == repCamera {
-			rep = &cl.segments[i]
-		}
-	}
-	extract := rep != nil && (changed(*rep) || !prev[rep.relPath].extracted(cfg.SEISampleRate))
-
-	// Extract SEI from the representative camera file. A file that cannot be
-	// parsed (truncated or corrupt) is recorded as having no SEI: that will
-	// not change unless the file does, and a changed file is processed again.
-	var result *sei.Result
-	if extract {
-		f, err := os.Open(rep.absPath)
-		if err != nil {
-			return nil, 0, err
-		}
-		result, err = sei.Extract(f, cfg.DefaultFPS)
-		_ = f.Close()
-		if err != nil {
-			slog.Warn("ingest: SEI extract error; recording the file as having no SEI",
-				"path", rep.relPath, "err", err)
-			result = nil
-		}
-	}
-
-	// Probe has_sei for the other cameras' new or changed files.
-	probed := map[string]bool{}
-	for _, s := range cl.segments {
-		if s.camera == repCamera || !changed(s) {
-			continue
-		}
-		f, err := os.Open(s.absPath)
-		if err != nil {
-			return nil, 0, err
-		}
-		probed[s.relPath], _ = sei.Probe(f)
-		_ = f.Close()
-	}
-
-	var rows []trackPointRow
-	var clipLat, clipLon *float64
-	var clipDur *float32
-	clipHasSEI := false
-	if result != nil {
-		if result.DurationS > 0 {
-			d := float32(result.DurationS)
-			clipDur = &d
-		}
-		if result.HasSEI {
-			rows = downsample(result.Samples, cl.ts, result.FPS, cfg.SEISampleRate)
-			clipHasSEI = len(rows) > 0
-			if clipHasSEI {
-				clipLat = &rows[0].lat
-				clipLon = &rows[0].lon
-			}
-		}
-	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return nil, 0, dbError{err}
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	clipID, err := upsertClip(ctx, tx, carID, eventID, kind, cl.ts)
-	if err != nil {
-		return nil, 0, dbError{err}
-	}
-	written = map[string]knownSegment{}
-	rate := float32(cfg.SEISampleRate)
-	version := int32(sei.ExtractorVersion)
-	var repID int64
-	for _, s := range cl.segments {
-		isRep := s.camera == repCamera
-		if (isRep && !extract) || (!isRep && !changed(s)) {
-			continue // recorded as it is
-		}
-		id, err := upsertSegment(ctx, tx, clipID, s.camera, s.relPath, s.size, s.mtime)
-		if err != nil {
-			return nil, 0, dbError{err}
-		}
-		k := prev[s.relPath] // probing leaves the extraction provenance as it was
-		k.size, k.mtimeMicro = s.size, s.mtime.UnixMicro()
-		if isRep {
-			repID = id
-			err = updateSegmentSEI(ctx, tx, id, result != nil && result.HasSEI, rate, version)
-			k.seiRateHz, k.seiVersion = rate, version
-		} else {
-			err = updateSegmentHasSEI(ctx, tx, id, probed[s.relPath])
-		}
-		if err != nil {
-			return nil, 0, dbError{err}
-		}
-		written[s.relPath] = k
-	}
-	if extract {
-		if err := replaceTrackPoints(ctx, tx, carID, clipID, repID, rows); err != nil {
-			return nil, 0, dbError{err}
-		}
-		if err := updateClipDerived(ctx, tx, clipID, clipLat, clipLon, clipHasSEI, clipDur); err != nil {
-			return nil, 0, dbError{err}
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, dbError{err}
-	}
-	return written, len(rows), nil
 }
 
 // validFix reports whether lat/lon is a usable GPS position. (0, 0) is what
