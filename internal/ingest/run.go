@@ -88,7 +88,7 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
 		return err
 	}
 
-	watchLoop(ctx, cfg, scan)
+	watchLoop(ctx, cfg, defaultSchedule, scan)
 	slog.Info("ingest worker stopped")
 	return nil
 }
