@@ -1,10 +1,14 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
+	"unicode/utf8"
 )
 
 // eventJSON holds the fields we care about from event.json.  All values are
@@ -30,8 +34,18 @@ type parsedEvent struct {
 	Raw     []byte // verbatim bytes for events.raw JSONB
 }
 
-// parseEventJSON parses the bytes of one event.json file.
+// errUnstorableEvent is returned for an event.json that Go can parse but
+// Postgres would reject: invalid UTF-8, or a NUL character (as a raw byte or
+// a \u0000 escape), neither of which TEXT or JSONB columns accept.
+var errUnstorableEvent = errors.New("event.json contains invalid UTF-8 or NUL characters")
+
+// parseEventJSON parses the bytes of one event.json file. It rejects content
+// that the events row could not store, so one corrupt file cannot fail the
+// batch that upserts every event row.
 func parseEventJSON(data []byte) (*parsedEvent, error) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || bytes.Contains(data, []byte(`\u0000`)) {
+		return nil, errUnstorableEvent
+	}
 	var ej eventJSON
 	if err := json.Unmarshal(data, &ej); err != nil {
 		return nil, fmt.Errorf("event.json unmarshal: %w", err)
@@ -55,11 +69,18 @@ func parseEventJSON(data []byte) (*parsedEvent, error) {
 		Camera:  ej.Camera,
 		Raw:     data,
 	}
-	if v, err := strconv.ParseFloat(ej.EstLat, 64); err == nil {
-		pe.EstLat = &v
-	}
-	if v, err := strconv.ParseFloat(ej.EstLon, 64); err == nil {
-		pe.EstLon = &v
-	}
+	pe.EstLat = parseCoord(ej.EstLat, 90)
+	pe.EstLon = parseCoord(ej.EstLon, 180)
 	return pe, nil
+}
+
+// parseCoord parses a coordinate string, returning nil unless it is a finite
+// number within ±limit. ParseFloat accepts "NaN" and "Inf", which would be
+// stored and then break JSON encoding of the event in the API.
+func parseCoord(s string, limit float64) *float64 {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.Abs(v) > limit {
+		return nil
+	}
+	return &v
 }

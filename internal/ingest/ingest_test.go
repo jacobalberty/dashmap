@@ -329,3 +329,32 @@ func TestDownsample_FieldMapping(t *testing.T) {
 		t.Errorf("seiVersion: got %d", r.seiVersion)
 	}
 }
+
+func TestParseEventJSON_RejectsUnstorableContent(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"nul escape":   []byte(`{"timestamp":"2026-01-02T12:00:00","city":"a\u0000b"}`),
+		"raw nul":      []byte("{\"timestamp\":\"2026-01-02T12:00:00\",\"city\":\"a\x00b\"}"),
+		"invalid utf8": []byte("{\"timestamp\":\"2026-01-02T12:00:00\",\"city\":\"\xff\xfe\"}"),
+	} {
+		if _, err := parseEventJSON(data); err == nil {
+			t.Errorf("%s: parseEventJSON accepted content Postgres would reject", name)
+		}
+	}
+}
+
+func TestParseEventJSON_DropsNonFiniteCoords(t *testing.T) {
+	ev, err := parseEventJSON([]byte(`{"timestamp":"2026-01-02T12:00:00","est_lat":"NaN","est_lon":"Inf"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.EstLat != nil || ev.EstLon != nil {
+		t.Errorf("EstLat/EstLon = %v/%v, want nil for NaN/Inf", ev.EstLat, ev.EstLon)
+	}
+	ev, err = parseEventJSON([]byte(`{"timestamp":"2026-01-02T12:00:00","est_lat":"91","est_lon":"-181"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.EstLat != nil || ev.EstLon != nil {
+		t.Errorf("out-of-range coords kept: %v/%v", ev.EstLat, ev.EstLon)
+	}
+}

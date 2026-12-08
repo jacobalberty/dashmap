@@ -273,6 +273,36 @@ func TestScan_LateEventJSONUpdatesEvent(t *testing.T) {
 	}
 }
 
+// TestScan_UnstorableEventJSONDoesNotBlockIngest checks that an event.json
+// Postgres cannot store (a \u0000 escape) gives that folder a minimal event
+// row instead of failing the event batch and, with it, every clip.
+func TestScan_UnstorableEventJSONDoesNotBlockIngest(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root, folderTS, _, _, _, _ := buildVideoRoot(t)
+	bad := filepath.Join(root, "SentryClips", folderTS.Add(time.Hour).Format(folderTSLayout))
+	mkdir(t, bad)
+	if err := os.WriteFile(filepath.Join(bad, "event.json"),
+		[]byte(`{"timestamp":"2026-01-02T13:00:00","city":"bad\u0000city"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, folderTS.Add(59*time.Minute).Format(folderTSLayout)+"-front.mp4"),
+		buildEmptyMP4(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	n, err := runScan(ctx, cfg, pool, carID, st)
+	if err != nil || n.processed != 3 {
+		t.Fatalf("counts %+v, err %v; want all 3 clips processed", n, err)
+	}
+	var events int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE car_id=$1`, carID).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 2 {
+		t.Errorf("events = %d, want 2", events)
+	}
+}
+
 // TestScan_UnreadableFolderFailsTheScan checks that a folder that cannot be
 // read makes the scan report an error, so it is retried.
 func TestScan_UnreadableFolderFailsTheScan(t *testing.T) {

@@ -203,7 +203,17 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		}
 	}
 	if err := upsertEvents(ctx, pool, carID, send, st.eventIDs); err != nil {
-		return counts, err
+		// The batch fails as a whole, so retry row by row: one bad row must not
+		// stop the clips of every other event from being ingested. Clips whose
+		// event row is missing are counted as errors below.
+		slog.Warn("ingest: event batch failed, retrying rows one by one", "err", err)
+		for _, r := range send {
+			if err := upsertEvents(ctx, pool, carID, []eventRow{r}, st.eventIDs); err != nil {
+				slog.Warn("ingest: cannot upsert event", "folder", r.folder.relPath, "err", err)
+				delete(sent, r.folder.relPath)
+				counts.errored++
+			}
+		}
 	}
 	maps.Copy(st.eventSent, sent)
 	st.eventsUpserted = len(send)
