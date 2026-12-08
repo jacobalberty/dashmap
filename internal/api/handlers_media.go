@@ -23,7 +23,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, rel string, l
 		name = path.Base(rel)
 	}
 	if err := s.deps.Resolver.Serve(w, r, rel, contentType, name); err != nil {
-		slog.Warn("api: file serve failed", "path", r.URL.Path, "rel", rel, "err", err)
+		slog.Warn("api: file serve failed", "rel", rel, "err", err)
 		writeErr(w, http.StatusNotFound, codeNotFound, "file not found")
 	}
 }
