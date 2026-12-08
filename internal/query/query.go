@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,10 +19,23 @@ import (
 // Store runs read queries against the pool.
 type Store struct {
 	pool *pgxpool.Pool
+
+	countsMu sync.Mutex
+	counts   map[int64]cachedCounts // by car id
+}
+
+// statusCountsTTL is how long Status reuses its row counts. They are full
+// count(*)s over tables that grow by millions of track points, and every open
+// tab polls /api/status, while nothing in the UI needs them to the second.
+const statusCountsTTL = 30 * time.Second
+
+type cachedCounts struct {
+	counts StatusCounts
+	at     time.Time
 }
 
 // New returns a Store backed by pool.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool, counts: map[int64]cachedCounts{}} }
 
 // cameraRankCase is a SQL "CASE camera WHEN … END" expression built from the
 // canonical camera order so the DB can sort cameras/segments consistently with
@@ -523,11 +537,16 @@ func (s *Store) EventThumbRelPath(ctx context.Context, eventID int64) (string, e
 	return *rel, nil
 }
 
-// Status returns per-car counts and the worker scan-state. The car is live while
-// the worker's last heartbeat (ingest_state.updated_at) is within liveWindow.
-func (s *Store) Status(ctx context.Context, carID int64, key string, liveWindow time.Duration) (*Status, error) {
-	st := &Status{DBReachable: true, Car: CarStatus{CarID: carID, Key: key}}
-	var heartbeat *time.Time
+// statusCounts returns the row counts for Status, cached per car for
+// statusCountsTTL.
+func (s *Store) statusCounts(ctx context.Context, carID int64) (StatusCounts, error) {
+	s.countsMu.Lock()
+	c, ok := s.counts[carID]
+	s.countsMu.Unlock()
+	if ok && time.Since(c.at) < statusCountsTTL {
+		return c.counts, nil
+	}
+	var n StatusCounts
 	err := s.pool.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM cars),
 		       (SELECT count(*) FROM events WHERE car_id = $1),
@@ -535,11 +554,27 @@ func (s *Store) Status(ctx context.Context, carID int64, key string, liveWindow 
 		       (SELECT count(*) FROM segments s JOIN clips c ON c.id = s.clip_id WHERE c.car_id = $1),
 		       (SELECT count(*) FROM track_points WHERE car_id = $1)`,
 		carID,
-	).Scan(&st.Counts.Cars, &st.Counts.Events, &st.Counts.Clips, &st.Counts.Segments, &st.Counts.TrackPoints)
+	).Scan(&n.Cars, &n.Events, &n.Clips, &n.Segments, &n.TrackPoints)
+	if err != nil {
+		return StatusCounts{}, err
+	}
+	s.countsMu.Lock()
+	s.counts[carID] = cachedCounts{counts: n, at: time.Now()}
+	s.countsMu.Unlock()
+	return n, nil
+}
+
+// Status returns per-car counts and the worker scan-state. The car is live while
+// the worker's last heartbeat (ingest_state.updated_at) is within liveWindow.
+func (s *Store) Status(ctx context.Context, carID int64, key string, liveWindow time.Duration) (*Status, error) {
+	st := &Status{DBReachable: true, Car: CarStatus{CarID: carID, Key: key}}
+	counts, err := s.statusCounts(ctx, carID)
 	if err != nil {
 		return nil, err
 	}
+	st.Counts = counts
 
+	var heartbeat *time.Time
 	err = s.pool.QueryRow(ctx, `
 		SELECT last_scan_started_at, last_scan_completed_at,
 		       clips_processed, clips_skipped, clips_errored, track_points_written,
