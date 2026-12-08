@@ -495,8 +495,8 @@ func TestWatch_ClassifyRenames(t *testing.T) {
 		if got := errors.Is(err, errNeedsRebuild); got != c.rebuild {
 			t.Errorf("rename %s: rebuild = %v (err %v), want %v", c.path, got, err, c.rebuild)
 		}
-		if c.rebuild && !d.full {
-			t.Errorf("rename %s: full = false, want a full rescan", c.path)
+		if d.full {
+			t.Errorf("rename %s: full = true, want it left to the caller until the rebuild succeeds", c.path)
 		}
 	}
 }
@@ -530,6 +530,45 @@ func TestWatchLoop_RebuildsAfterDirectoryMove(t *testing.T) {
 	d := f.next(t)
 	if _, ok := d.events[folder]; !ok {
 		t.Fatalf("after the move: scan = %s with events %v, want %s", d.scope(), d.events, folder)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("watchLoop error = %v, want nil", err)
+	}
+}
+
+// TestWatchLoop_LayoutDirectoryRemoved copies SavedClips into TeslaCam/ while
+// the original exists, deletes the original, and checks that footage landing
+// in the copy afterwards is seen: the removal must switch the root.
+func TestWatchLoop_LayoutDirectoryRemoved(t *testing.T) {
+	root := t.TempDir()
+	mkdir(t, filepath.Join(root, "SavedClips", "2026-01-02_12-00-00"))
+	f := &fakeScan{calls: make(chan *dirtySet, 20)}
+	stop := startWatchLoop(t, root, f)
+	if d := f.next(t); !d.full {
+		t.Fatalf("first scan = %s, want the initial full scan", d.scope())
+	}
+
+	folder := filepath.Join(root, "TeslaCam", "SavedClips", "2026-01-03_12-00-00")
+	mkdir(t, folder) // the copy; the root stays VIDEO_ROOT while the original exists
+	time.Sleep(200 * time.Millisecond)
+	if err := os.RemoveAll(filepath.Join(root, "SavedClips")); err != nil {
+		t.Fatal(err)
+	}
+	waitQuiet := func() {
+		for {
+			select {
+			case <-f.calls:
+			case <-time.After(300 * time.Millisecond):
+				return
+			}
+		}
+	}
+	waitQuiet()
+
+	write(t, filepath.Join(folder, "2026-01-03_11-59-00-front.mp4"))
+	d := f.next(t)
+	if _, ok := d.events[folder]; !ok {
+		t.Fatalf("after removing the original: scan = %s with events %v, want %s", d.scope(), d.events, folder)
 	}
 	if err := stop(); err != nil {
 		t.Errorf("watchLoop error = %v, want nil", err)

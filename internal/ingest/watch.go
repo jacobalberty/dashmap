@@ -206,26 +206,29 @@ func (tw *treeWatcher) classify(ev fsnotify.Event, d *dirtySet) (bool, error) {
 	// fsnotify keeps a moved directory's descendant watches under their old
 	// paths, even when they are added again at the new one, so their events
 	// would no longer match the tree.
+	// The caller queues the full rescan once the rebuild has succeeded, so a
+	// scan cannot run in the gap before the new watches exist.
 	if ev.Has(fsnotify.Rename) && tw.watchesDir(ev.Name) {
-		d.full = true
 		return true, errNeedsRebuild
 	}
-	// Other removals and renames away are ignored: ingest never prunes rows.
-	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
-		return false, nil
-	}
 
-	// A clip directory or TeslaCam appearing at the top can change the layout:
-	// watch whatever is there now and rescan everything.
+	// A clip directory or TeslaCam appearing or disappearing at the top can
+	// change the layout root (e.g. SavedClips copied into TeslaCam/ and the
+	// original deleted): watch whatever is there now and rescan everything.
 	parent := filepath.Dir(ev.Name)
 	if parent == tw.videoRoot || parent == filepath.Join(tw.videoRoot, "TeslaCam") {
 		if _, ok := layoutDirs[name]; ok || name == "TeslaCam" {
-			if !ev.Has(fsnotify.Create) {
+			if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Remove) {
 				return false, nil
 			}
 			d.full = true
 			return true, tw.watchAll()
 		}
+	}
+
+	// Other removals and renames away are ignored: ingest never prunes rows.
+	if !ev.Has(fsnotify.Create) && !ev.Has(fsnotify.Write) {
+		return false, nil
 	}
 
 	rel, err := filepath.Rel(tw.root, ev.Name)
@@ -347,10 +350,15 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 				}
 				mu.Lock()
 				relevant, err := tw.classify(ev, pending)
-				mu.Unlock()
 				if errors.Is(err, errNeedsRebuild) {
+					// Rebuild under the lock and only then ask for the rescan, so
+					// no scan can run before the new watches are in place.
 					err = tw.rebuild()
+					if err == nil {
+						pending.full = true
+					}
 				}
+				mu.Unlock()
 				if err != nil {
 					fail(err)
 					return
@@ -369,13 +377,16 @@ func watchLoop(ctx context.Context, cfg *config.Config, tw *treeWatcher, scan fu
 					// Dropped events may include new directories that still need
 					// a watch, or moves that left stale paths, so rebuild the
 					// watches and rescan everything.
-					if err := tw.rebuild(); err != nil {
+					mu.Lock()
+					err := tw.rebuild()
+					if err == nil {
+						pending.full = true
+					}
+					mu.Unlock()
+					if err != nil {
 						fail(err)
 						return
 					}
-					mu.Lock()
-					pending.full = true
-					mu.Unlock()
 					notify()
 				}
 			}
