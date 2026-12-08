@@ -73,6 +73,10 @@ const currentHeading = computed(() => telemetry.value?.headingDeg ?? null)
 
 const cameraGridRef = ref<InstanceType<typeof CameraGrid> | null>(null)
 
+// Set when the previous clip ended with autoplay on, so the next one starts
+// playing once its videos are ready.
+let autoplayPending = false
+
 async function loadClip(id: number) {
   loading.value = true
   loadError.value = null
@@ -85,9 +89,11 @@ async function loadClip(id: number) {
     clip.value = detail
     trackPts.value = pts
     sync.setRate(prefs.value.rate)
+    if (autoplayPending) sync.playWhenReady()
   } catch (e) {
     loadError.value = String(e)
   } finally {
+    autoplayPending = false
     loading.value = false
   }
 }
@@ -115,6 +121,7 @@ watch(sync.playing, (nowPlaying, wasPlaying) => {
     const atEnd = sync.duration.value > 0 &&
       Math.abs(sync.currentTime.value - sync.duration.value) < 0.5
     if (atEnd && clip.value.next_clip_id) {
+      autoplayPending = true
       router.push(`/clip/${clip.value.next_clip_id}`)
     }
   }
