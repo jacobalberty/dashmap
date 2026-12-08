@@ -37,19 +37,38 @@ type cachedCounts struct {
 // New returns a Store backed by pool.
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool, counts: map[int64]cachedCounts{}} }
 
-// cameraRankCase is a SQL "CASE camera WHEN … END" expression built from the
-// canonical camera order so the DB can sort cameras/segments consistently with
-// ingest. The camera literals are fixed, safe identifiers (no user input).
-var cameraRankCase = buildCameraRankCase()
-
-func buildCameraRankCase() string {
+// cameraRank returns a SQL "CASE <col> WHEN … END" expression ranking cameras
+// in the canonical order, so the DB sorts cameras and segments the same way
+// ingest does. col is a fixed column reference from this file and the camera
+// literals are fixed identifiers, so nothing here comes from user input.
+func cameraRank(col string) string {
 	var b strings.Builder
-	b.WriteString("CASE camera")
+	b.WriteString("CASE " + col)
 	for i, c := range ingest.CameraPriority {
 		fmt.Fprintf(&b, " WHEN '%s' THEN %d", c, i)
 	}
 	fmt.Fprintf(&b, " ELSE %d END", len(ingest.CameraPriority))
 	return b.String()
+}
+
+// queryAll runs sql and scans every row into a T with scan. It always returns
+// a non-nil slice on success (so JSON encodes [] rather than null), and closes
+// the rows and checks their error, which hand-written loops can forget.
+func queryAll[T any](ctx context.Context, pool *pgxpool.Pool, sql string, args []any,
+	scan func(row pgx.CollectableRow, v *T) error) ([]T, error) {
+	rows, err := pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.AppendRows([]T{}, rows, func(row pgx.CollectableRow) (T, error) {
+		var v T
+		err := scan(row, &v)
+		return v, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func mediaURL(segmentID int64) string    { return fmt.Sprintf("/api/media/%d", segmentID) }
@@ -205,21 +224,11 @@ func (s *Store) CarIDByKey(ctx context.Context, key string) (int64, error) {
 
 // ListCars returns all cars ordered for a selector.
 func (s *Store) ListCars(ctx context.Context) ([]Car, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT id, key, display_name, hw_generation FROM cars ORDER BY display_name NULLS LAST, key`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	cars := []Car{}
-	for rows.Next() {
-		var c Car
-		if err := rows.Scan(&c.ID, &c.Key, &c.DisplayName, &c.HWGeneration); err != nil {
-			return nil, err
-		}
-		cars = append(cars, c)
-	}
-	return cars, rows.Err()
+	return queryAll(ctx, s.pool,
+		`SELECT id, key, display_name, hw_generation FROM cars ORDER BY display_name NULLS LAST, key`, nil,
+		func(row pgx.CollectableRow, c *Car) error {
+			return row.Scan(&c.ID, &c.Key, &c.DisplayName, &c.HWGeneration)
+		})
 }
 
 // Calendar returns per-day clip counts bucketed by tz (e.g. "America/Los_Angeles") in [from, to).
@@ -228,7 +237,7 @@ func (s *Store) Calendar(ctx context.Context, carID int64, from, to time.Time, t
 	if tz == "" {
 		tz = "UTC"
 	}
-	rows, err := s.pool.Query(ctx, `
+	return queryAll(ctx, s.pool, `
 		SELECT (clip_ts AT TIME ZONE $4)::date AS d,
 		       count(*)                              AS total,
 		       count(*) FILTER (WHERE kind='recent') AS recent,
@@ -238,67 +247,48 @@ func (s *Store) Calendar(ctx context.Context, carID int64, from, to time.Time, t
 		WHERE car_id = $1 AND clip_ts >= $2 AND clip_ts < $3
 		GROUP BY d
 		ORDER BY d`,
-		carID, from, to, tz)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	days := []CalendarDay{}
-	for rows.Next() {
-		var d time.Time
-		var day CalendarDay
-		if err := rows.Scan(&d, &day.Total, &day.Recent, &day.Saved, &day.Sentry); err != nil {
-			return nil, err
-		}
-		day.Date = d.Format("2006-01-02")
-		days = append(days, day)
-	}
-	return days, rows.Err()
+		[]any{carID, from, to, tz},
+		func(row pgx.CollectableRow, day *CalendarDay) error {
+			var d time.Time
+			if err := row.Scan(&d, &day.Total, &day.Recent, &day.Saved, &day.Sentry); err != nil {
+				return err
+			}
+			day.Date = d.Format(time.DateOnly)
+			return nil
+		})
 }
 
-// ListClips returns a page of clips (newest first) in [from, to), optionally
-// filtered by kinds. It fetches limit+1 rows to report hasMore.
-func (s *Store) ListClips(ctx context.Context, carID int64, from, to time.Time, kinds []string, limit, offset int) (items []ClipListItem, hasMore bool, err error) {
-	args := []any{carID, from, to}
-	q := fmt.Sprintf(`
-		SELECT c.id, c.car_id, c.clip_ts, c.kind, c.lat, c.lon, c.has_sei, c.duration_s,
-		       e.reason, e.city, c.event_id, e.thumb_rel_path,
-		       COALESCE((SELECT array_agg(camera ORDER BY %s, camera)
-		                 FROM segments WHERE clip_id = c.id), '{}') AS cameras
-		FROM clips c
-		LEFT JOIN events e ON e.id = c.event_id
-		WHERE c.car_id = $1 AND c.clip_ts >= $2 AND c.clip_ts < $3`, cameraRankCase)
-	if len(kinds) > 0 {
-		args = append(args, kinds)
-		q += fmt.Sprintf(" AND c.kind = ANY($%d)", len(args))
-	}
-	args = append(args, limit+1)
-	q += fmt.Sprintf(" ORDER BY c.clip_ts DESC, c.id DESC LIMIT $%d", len(args))
-	args = append(args, offset)
-	q += fmt.Sprintf(" OFFSET $%d", len(args))
+// sqlListClips selects a page of a car's clips in [$2, $3), newest first.
+// $4 is an optional kind filter (NULL for all kinds).
+var sqlListClips = `
+	SELECT c.id, c.car_id, c.clip_ts, c.kind, c.lat, c.lon, c.has_sei, c.duration_s,
+	       e.reason, e.city, c.event_id, e.thumb_rel_path,
+	       COALESCE((SELECT array_agg(camera ORDER BY ` + cameraRank("camera") + `, camera)
+	                 FROM segments WHERE clip_id = c.id), '{}') AS cameras
+	FROM clips c
+	LEFT JOIN events e ON e.id = c.event_id
+	WHERE c.car_id = $1 AND c.clip_ts >= $2 AND c.clip_ts < $3
+	  AND ($4::text[] IS NULL OR c.kind = ANY($4))
+	ORDER BY c.clip_ts DESC, c.id DESC
+	LIMIT $5 OFFSET $6`
 
-	rows, err := s.pool.Query(ctx, q, args...)
+// ListClips returns a page of clips (newest first) in [from, to), optionally
+// filtered by kinds (nil for all). It fetches limit+1 rows to report hasMore.
+func (s *Store) ListClips(ctx context.Context, carID int64, from, to time.Time, kinds []string, limit, offset int) (items []ClipListItem, hasMore bool, err error) {
+	items, err = queryAll(ctx, s.pool, sqlListClips, []any{carID, from, to, kinds, limit + 1, offset},
+		func(row pgx.CollectableRow, it *ClipListItem) error {
+			var thumbRel *string
+			if err := row.Scan(&it.ID, &it.CarID, &it.ClipTS, &it.Kind, &it.Lat, &it.Lon,
+				&it.HasSEI, &it.DurationS, &it.Reason, &it.City, &it.EventID, &thumbRel, &it.Cameras); err != nil {
+				return err
+			}
+			if it.EventID != nil && thumbRel != nil {
+				u := thumbURL(*it.EventID)
+				it.ThumbURL = &u
+			}
+			return nil
+		})
 	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	items = []ClipListItem{}
-	for rows.Next() {
-		var it ClipListItem
-		var eventID *int64
-		var thumbRel *string
-		if err := rows.Scan(&it.ID, &it.CarID, &it.ClipTS, &it.Kind, &it.Lat, &it.Lon,
-			&it.HasSEI, &it.DurationS, &it.Reason, &it.City, &eventID, &thumbRel, &it.Cameras); err != nil {
-			return nil, false, err
-		}
-		it.EventID = eventID
-		if eventID != nil && thumbRel != nil {
-			u := thumbURL(*eventID)
-			it.ThumbURL = &u
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
 	if len(items) > limit {
@@ -308,35 +298,26 @@ func (s *Store) ListClips(ctx context.Context, carID int64, from, to time.Time, 
 	return items, hasMore, nil
 }
 
-// ClipMarkers returns clips with GPS in [from, to), capped at max+? (fetches
-// max+1 to report capped). Only clips with non-null lat/lon are returned.
-func (s *Store) ClipMarkers(ctx context.Context, carID int64, from, to time.Time, max int) (markers []ClipMarker, capped bool, err error) {
-	rows, err := s.pool.Query(ctx, `
+// ClipMarkers returns up to maxMarkers clips with GPS in [from, to), oldest
+// first. It fetches one more to report whether the result was capped.
+func (s *Store) ClipMarkers(ctx context.Context, carID int64, from, to time.Time, maxMarkers int) (markers []ClipMarker, capped bool, err error) {
+	markers, err = queryAll(ctx, s.pool, `
 		SELECT id, clip_ts, lat, lon, kind, has_sei
 		FROM clips
 		WHERE car_id = $1 AND clip_ts >= $2 AND clip_ts < $3
 		  AND lat IS NOT NULL AND lon IS NOT NULL
 		ORDER BY clip_ts ASC
 		LIMIT $4`,
-		carID, from, to, max+1)
+		[]any{carID, from, to, maxMarkers + 1},
+		func(row pgx.CollectableRow, m *ClipMarker) error {
+			return row.Scan(&m.ID, &m.ClipTS, &m.Lat, &m.Lon, &m.Kind, &m.HasSEI)
+		})
 	if err != nil {
 		return nil, false, err
 	}
-	defer rows.Close()
-	markers = []ClipMarker{}
-	for rows.Next() {
-		var m ClipMarker
-		if err := rows.Scan(&m.ID, &m.ClipTS, &m.Lat, &m.Lon, &m.Kind, &m.HasSEI); err != nil {
-			return nil, false, err
-		}
-		markers = append(markers, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-	if len(markers) > max {
+	if len(markers) > maxMarkers {
 		capped = true
-		markers = markers[:max]
+		markers = markers[:maxMarkers]
 	}
 	return markers, capped, nil
 }
@@ -368,20 +349,9 @@ func (s *Store) Track(ctx context.Context, carID int64, from, to time.Time, maxR
 }
 
 func (s *Store) scanTrack(ctx context.Context, sql string, args ...any) ([]TrackPoint, error) {
-	rows, err := s.pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	pts := []TrackPoint{}
-	for rows.Next() {
-		var p TrackPoint
-		if err := rows.Scan(&p.TS, &p.Lat, &p.Lon, &p.ClipID); err != nil {
-			return nil, err
-		}
-		pts = append(pts, p)
-	}
-	return pts, rows.Err()
+	return queryAll(ctx, s.pool, sql, args, func(row pgx.CollectableRow, p *TrackPoint) error {
+		return row.Scan(&p.TS, &p.Lat, &p.Lon, &p.ClipID)
+	})
 }
 
 // ClipDetail returns a clip with its event meta and ordered segments. Returns
@@ -423,25 +393,23 @@ func (s *Store) ClipDetail(ctx context.Context, clipID int64) (*ClipDetail, erro
 		}
 	}
 
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+	d.Segments, err = queryAll(ctx, s.pool, `
 		SELECT id, camera, has_sei, size_bytes
 		FROM segments WHERE clip_id = $1
-		ORDER BY %s, camera`, cameraRankCase), clipID)
+		ORDER BY `+cameraRank("camera")+`, camera`,
+		[]any{clipID},
+		func(row pgx.CollectableRow, seg *ClipSegment) error {
+			if err := row.Scan(&seg.SegmentID, &seg.Camera, &seg.HasSEI, &seg.SizeBytes); err != nil {
+				return err
+			}
+			seg.MediaURL = mediaURL(seg.SegmentID)
+			seg.DownloadURL = downloadURL(seg.SegmentID)
+			return nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	d.Segments = []ClipSegment{}
-	for rows.Next() {
-		var seg ClipSegment
-		if err := rows.Scan(&seg.SegmentID, &seg.Camera, &seg.HasSEI, &seg.SizeBytes); err != nil {
-			return nil, err
-		}
-		seg.MediaURL = mediaURL(seg.SegmentID)
-		seg.DownloadURL = downloadURL(seg.SegmentID)
-		d.Segments = append(d.Segments, seg)
-	}
-	return &d, rows.Err()
+	return &d, nil
 }
 
 // SegmentRelPath returns the root-relative file path for a segment, or
@@ -455,60 +423,49 @@ func (s *Store) SegmentRelPath(ctx context.Context, segmentID int64) (string, er
 // ClipZip returns the clip timestamp and the ordered segment paths for a zip
 // download. Returns pgx.ErrNoRows if the clip has no segments (or doesn't exist).
 func (s *Store) ClipZip(ctx context.Context, clipID int64) (*ClipZipInfo, error) {
-	var info ClipZipInfo
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+	type row struct {
+		ts  time.Time
+		rel string
+	}
+	rows, err := queryAll(ctx, s.pool, `
 		SELECT c.clip_ts, s.rel_path
 		FROM clips c
 		JOIN segments s ON s.clip_id = c.id
 		WHERE c.id = $1
-		ORDER BY %s, s.camera`, strings.ReplaceAll(cameraRankCase, "camera", "s.camera")), clipID)
+		ORDER BY `+cameraRank("s.camera")+`, s.camera`,
+		[]any{clipID},
+		func(r pgx.CollectableRow, v *row) error { return r.Scan(&v.ts, &v.rel) })
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var rel string
-		if err := rows.Scan(&info.ClipTS, &rel); err != nil {
-			return nil, err
-		}
-		info.RelPaths = append(info.RelPaths, rel)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(info.RelPaths) == 0 {
+	if len(rows) == 0 {
 		return nil, pgx.ErrNoRows
 	}
-	return &info, nil
+	info := &ClipZipInfo{ClipTS: rows[0].ts}
+	for _, r := range rows {
+		info.RelPaths = append(info.RelPaths, r.rel)
+	}
+	return info, nil
 }
 
 // ClipTrack returns all telemetry points for a clip in ascending time order.
 // Returns an empty slice (not an error) when the clip has no SEI data, and
 // pgx.ErrNoRows when the clip does not exist.
 func (s *Store) ClipTrack(ctx context.Context, clipID int64) ([]ClipTrackPoint, error) {
-	rows, err := s.pool.Query(ctx, `
+	pts, err := queryAll(ctx, s.pool, `
 		SELECT ts, lat, lon, speed_mps, heading_deg, gear, autopilot,
 		       blinker_left, blinker_right, brake_applied,
 		       accelerator_pedal_position, steering_wheel_angle,
 		       accel_x, accel_y, accel_z, sei_version
 		FROM track_points WHERE clip_id = $1 ORDER BY ts ASC`,
-		clipID)
+		[]any{clipID},
+		func(row pgx.CollectableRow, p *ClipTrackPoint) error {
+			return row.Scan(&p.TS, &p.Lat, &p.Lon, &p.SpeedMPS, &p.HeadingDeg,
+				&p.Gear, &p.Autopilot, &p.BlinkerLeft, &p.BlinkerRight, &p.BrakeApplied,
+				&p.AcceleratorPedalPosition, &p.SteeringWheelAngle,
+				&p.AccelX, &p.AccelY, &p.AccelZ, &p.SeiVersion)
+		})
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	pts := []ClipTrackPoint{}
-	for rows.Next() {
-		var p ClipTrackPoint
-		if err := rows.Scan(&p.TS, &p.Lat, &p.Lon, &p.SpeedMPS, &p.HeadingDeg,
-			&p.Gear, &p.Autopilot, &p.BlinkerLeft, &p.BlinkerRight, &p.BrakeApplied,
-			&p.AcceleratorPedalPosition, &p.SteeringWheelAngle,
-			&p.AccelX, &p.AccelY, &p.AccelZ, &p.SeiVersion); err != nil {
-			return nil, err
-		}
-		pts = append(pts, p)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(pts) == 0 {

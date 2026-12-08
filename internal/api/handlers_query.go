@@ -21,7 +21,7 @@ type Querier interface {
 	ListCars(ctx context.Context) ([]query.Car, error)
 	Calendar(ctx context.Context, carID int64, from, to time.Time, tz string) ([]query.CalendarDay, error)
 	ListClips(ctx context.Context, carID int64, from, to time.Time, kinds []string, limit, offset int) ([]query.ClipListItem, bool, error)
-	ClipMarkers(ctx context.Context, carID int64, from, to time.Time, max int) ([]query.ClipMarker, bool, error)
+	ClipMarkers(ctx context.Context, carID int64, from, to time.Time, maxMarkers int) ([]query.ClipMarker, bool, error)
 	Track(ctx context.Context, carID int64, from, to time.Time, maxRows int) ([]query.TrackPoint, bool, error)
 	ClipDetail(ctx context.Context, clipID int64) (*query.ClipDetail, error)
 	ClipTrack(ctx context.Context, clipID int64) ([]query.ClipTrackPoint, error)
