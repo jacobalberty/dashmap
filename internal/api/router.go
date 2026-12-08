@@ -3,8 +3,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-
-	"github.com/jacobalberty/dashmap/internal/web"
 )
 
 func (s *Server) routes() http.Handler {
@@ -31,8 +29,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /tiles/basemap.pmtiles", s.handleBasemap)
 	mux.HandleFunc("HEAD /tiles/basemap.pmtiles", s.handleBasemap)
 
-	if spaHandler := web.Handler(); spaHandler != nil {
-		mux.Handle("/", spaHandler)
+	// GET only: other methods on an API path then get the mux's 405 instead
+	// of index.html.
+	if s.deps.SPA != nil {
+		mux.Handle("GET /", s.deps.SPA)
 	}
 
 	return mux

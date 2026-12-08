@@ -20,6 +20,9 @@ type Deps struct {
 	Resolver *media.Resolver
 	Pinger   db.Pinger
 	Cfg      *config.Config
+	// SPA serves the embedded web app for any GET not matched by an API or
+	// health route. Nil when the binary is built without the SPA.
+	SPA http.Handler
 }
 
 type Server struct {

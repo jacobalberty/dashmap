@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,6 +282,34 @@ func TestHandleClipsMethodNotAllowed(t *testing.T) {
 	rec := do(testServer(t, &stubQuerier{}, nil), http.MethodPost, "/api/clips")
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", rec.Code)
+	}
+}
+
+// With the SPA embedded, non-GET requests to API paths must still be
+// rejected rather than answered with index.html, while GETs of unknown
+// non-API paths fall through to the SPA.
+func TestSPAFallbackIsGETOnly(t *testing.T) {
+	srv := testServer(t, &stubQuerier{}, nil)
+	srv.deps.SPA = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html>spa"))
+	})
+	for _, tc := range []struct {
+		method, path string
+		want         int
+		spa          bool
+	}{
+		{http.MethodPost, "/api/clips", http.StatusMethodNotAllowed, false},
+		{http.MethodDelete, "/api/clips/1", http.StatusMethodNotAllowed, false},
+		{http.MethodPost, "/api/nope", http.StatusMethodNotAllowed, false},
+		{http.MethodGet, "/api/nope", http.StatusNotFound, false},
+		{http.MethodGet, "/clip/42", http.StatusOK, true},
+		{http.MethodHead, "/", http.StatusOK, true},
+	} {
+		rec := do(srv, tc.method, tc.path)
+		gotSPA := strings.Contains(rec.Body.String(), "spa")
+		if rec.Code != tc.want || gotSPA != tc.spa {
+			t.Errorf("%s %s = %d spa=%v, want %d spa=%v", tc.method, tc.path, rec.Code, gotSPA, tc.want, tc.spa)
+		}
 	}
 }
 

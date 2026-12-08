@@ -17,6 +17,7 @@ import (
 	"github.com/jacobalberty/dashmap/internal/ingest"
 	"github.com/jacobalberty/dashmap/internal/media"
 	"github.com/jacobalberty/dashmap/internal/query"
+	"github.com/jacobalberty/dashmap/internal/web"
 )
 
 func main() {
@@ -119,6 +120,7 @@ func runServe(cfg *config.Config) {
 		Resolver: resolver,
 		Pinger:   db.NewPinger(pool),
 		Cfg:      cfg,
+		SPA:      web.Handler(),
 	})
 
 	errCh := make(chan error, 1)
