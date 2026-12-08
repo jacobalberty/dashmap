@@ -14,9 +14,8 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  GOLANGCI_LINT_VERSION: v2.15.0
-  GOVULNCHECK_VERSION: v1.9.0
+# Tool versions live in .github/tool-versions.env, shared with the Makefile;
+# jobs that need them load it into $GITHUB_ENV.
 
 jobs:
   test:
@@ -77,6 +76,8 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+      - name: Load tool versions
+        run: grep -E '^[A-Z_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
@@ -91,6 +92,8 @@ jobs:
           # Scan with the newest Go release (what the Dockerfile ships), not the go.mod minimum.
           go-version: stable
           check-latest: true
+      - name: Load tool versions
+        run: grep -E '^[A-Z_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./cmd/... ./internal/...
 
@@ -110,6 +113,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: npm run format:check
       - run: npm run test
       - run: npm run build
       - name: npm audit (production deps)
