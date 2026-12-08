@@ -37,7 +37,6 @@ export function createBasemapStyle(): StyleSpecification {
         attribution: '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>',
       },
     },
-    // @ts-expect-error basemapLayers returns compatible LayerSpecification[]
     layers: basemapLayers(SOURCE_NAME, namedFlavor('dark'), { lang: 'en' }),
   }
 }

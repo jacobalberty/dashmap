@@ -8,8 +8,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
-    "typecheck": "vue-tsc --noEmit",
+    "build": "vue-tsc --build && vite build",
+    "typecheck": "vue-tsc --build",
     "lint": "eslint . --ext .vue,.ts,.tsx",
     "format": "prettier --write \"src/**/*.{vue,ts,tsx}\"",
     "preview": "vite preview",
