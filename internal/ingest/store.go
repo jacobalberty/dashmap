@@ -132,32 +132,50 @@ type eventRow struct {
 	thumb  *string // thumb.png rel path, if present
 }
 
-// upsertEvents upserts all rows in one round trip and returns their ids keyed
-// by folder rel path. A row whose content is unchanged is not rewritten.
-func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []eventRow) (map[string]int64, error) {
-	ids := map[string]int64{}
-	if len(rows) == 0 {
-		return ids, nil
+// fingerprint identifies the row's content, so an unchanged row need not be
+// sent again.
+func (r eventRow) fingerprint() string {
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		r.folder.kind, r.folder.folderTS.Format(time.RFC3339Nano), r.ev.EventTS.Format(time.RFC3339Nano),
+		r.ev.City, optional(r.ev.EstLat), optional(r.ev.EstLon), r.ev.Reason, r.ev.Camera,
+		optional(r.thumb), r.ev.Raw)
+}
+
+// optional formats p's value, or "-" for nil.
+func optional[T any](p *T) string {
+	if p == nil {
+		return "-"
 	}
-	// Rows the upsert leaves untouched return nothing, so look their ids up.
-	existing, err := pool.Query(ctx, `SELECT folder_rel_path, id FROM events WHERE car_id = $1`, carID)
+	return fmt.Sprint(*p)
+}
+
+// loadEventIDs returns the ids of the car's event rows, keyed by folder rel
+// path.
+func loadEventIDs(ctx context.Context, pool *pgxpool.Pool, carID int64) (map[string]int64, error) {
+	rows, err := pool.Query(ctx, `SELECT folder_rel_path, id FROM events WHERE car_id = $1`, carID)
 	if err != nil {
 		return nil, err
 	}
-	for existing.Next() {
+	defer rows.Close()
+	ids := map[string]int64{}
+	for rows.Next() {
 		var rel string
 		var id int64
-		if err := existing.Scan(&rel, &id); err != nil {
-			existing.Close()
+		if err := rows.Scan(&rel, &id); err != nil {
 			return nil, err
 		}
 		ids[rel] = id
 	}
-	existing.Close()
-	if err := existing.Err(); err != nil {
-		return nil, err
-	}
+	return ids, rows.Err()
+}
 
+// upsertEvents upserts rows in one round trip and records their ids in ids. A
+// row whose content is unchanged is not rewritten, so its id must already be
+// in ids (see loadEventIDs).
+func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []eventRow, ids map[string]int64) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	b := &pgx.Batch{}
 	for _, r := range rows {
 		b.Queue(`
@@ -192,12 +210,15 @@ func upsertEvents(ctx context.Context, pool *pgxpool.Pool, carID int64, rows []e
 		case err == nil:
 			ids[r.folder.relPath] = id
 		case errors.Is(err, pgx.ErrNoRows):
-			// Unchanged; its id was loaded above.
+			// Unchanged in the database, so it was there when ids was loaded.
+			if _, ok := ids[r.folder.relPath]; !ok {
+				return fmt.Errorf("upsert event %s: unchanged row has no known id", r.folder.relPath)
+			}
 		default:
-			return nil, fmt.Errorf("upsert event %s: %w", r.folder.relPath, err)
+			return fmt.Errorf("upsert event %s: %w", r.folder.relPath, err)
 		}
 	}
-	return ids, br.Close()
+	return br.Close()
 }
 
 // upsertClip upserts a clip row and returns its id.

@@ -129,7 +129,9 @@ func rowVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, carID in
 	return v
 }
 
-func scanCar(t *testing.T, ctx context.Context, pool *pgxpool.Pool, root string) (*config.Config, int64) {
+// scanCar sets up a car for root and returns the config, the car id and the
+// scan state to share across the test's scans, as the worker does.
+func scanCar(t *testing.T, ctx context.Context, pool *pgxpool.Pool, root string) (*config.Config, int64, *scanState) {
 	t.Helper()
 	cfg := &config.Config{
 		CarKey: "test-car-" + t.Name(), VideoRoot: root,
@@ -140,7 +142,7 @@ func scanCar(t *testing.T, ctx context.Context, pool *pgxpool.Pool, root string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cfg, carID
+	return cfg, carID, &scanState{}
 }
 
 // TestScan_UnchangedTreeWritesNothing checks that a scan of a tree that has
@@ -148,13 +150,13 @@ func scanCar(t *testing.T, ctx context.Context, pool *pgxpool.Pool, root string)
 func TestScan_UnchangedTreeWritesNothing(t *testing.T) {
 	pool, ctx := connectTestDB(t)
 	root, _, _, _, _, _ := buildVideoRoot(t)
-	cfg, carID := scanCar(t, ctx, pool, root)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
 
-	if _, err := runScan(ctx, cfg, pool, carID); err != nil {
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
 		t.Fatal(err)
 	}
 	before := rowVersions(t, ctx, pool, carID)
-	n, err := runScan(ctx, cfg, pool, carID)
+	n, err := runScan(ctx, cfg, pool, carID, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +166,23 @@ func TestScan_UnchangedTreeWritesNothing(t *testing.T) {
 	if after := rowVersions(t, ctx, pool, carID); after != before {
 		t.Errorf("rows were rewritten:\nbefore %s\nafter  %s", before, after)
 	}
+	if st.loads != 1 || st.eventsUpserted != 0 {
+		t.Errorf("loads = %d, events upserted = %d; want the cached state reused and no events sent",
+			st.loads, st.eventsUpserted)
+	}
+
+	// A worker that just started has no cache: it sends every event, and the
+	// database still rewrites nothing.
+	fresh := &scanState{}
+	if _, err := runScan(ctx, cfg, pool, carID, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.eventsUpserted != 1 {
+		t.Errorf("fresh state: events upserted = %d, want 1", fresh.eventsUpserted)
+	}
+	if after := rowVersions(t, ctx, pool, carID); after != before {
+		t.Errorf("fresh state rewrote rows:\nbefore %s\nafter  %s", before, after)
+	}
 }
 
 // TestScan_ChangedFileIsReprocessed checks that a file replaced with new
@@ -171,8 +190,8 @@ func TestScan_UnchangedTreeWritesNothing(t *testing.T) {
 func TestScan_ChangedFileIsReprocessed(t *testing.T) {
 	pool, ctx := connectTestDB(t)
 	root, folderTS, _, clip2TS, lat, lon := buildVideoRoot(t)
-	cfg, carID := scanCar(t, ctx, pool, root)
-	if _, err := runScan(ctx, cfg, pool, carID); err != nil {
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,7 +201,7 @@ func TestScan_ChangedFileIsReprocessed(t *testing.T) {
 	if err := os.WriteFile(p, buildSEIMP4(t, 36, lat, lon), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	n, err := runScan(ctx, cfg, pool, carID)
+	n, err := runScan(ctx, cfg, pool, carID, st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,13 +227,13 @@ func TestScan_CorruptFileRecordedOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "RecentClips", "2026-01-03_09-00-00-front.mp4"), []byte("truncated"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, carID := scanCar(t, ctx, pool, root)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
 
-	n, err := runScan(ctx, cfg, pool, carID)
+	n, err := runScan(ctx, cfg, pool, carID, st)
 	if err != nil || n.processed != 1 {
 		t.Fatalf("first scan: counts %+v, err %v; want the clip processed without an error", n, err)
 	}
-	n, err = runScan(ctx, cfg, pool, carID)
+	n, err = runScan(ctx, cfg, pool, carID, st)
 	if err != nil || n.processed != 0 || n.skipped != 1 {
 		t.Errorf("second scan: counts %+v, err %v; want the unchanged corrupt clip skipped", n, err)
 	}
@@ -233,15 +252,15 @@ func TestScan_LateEventJSONUpdatesEvent(t *testing.T) {
 	if err := os.Remove(filepath.Join(folder, "event.json")); err != nil {
 		t.Fatal(err)
 	}
-	cfg, carID := scanCar(t, ctx, pool, root)
-	if _, err := runScan(ctx, cfg, pool, carID); err != nil {
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := os.WriteFile(filepath.Join(folder, "event.json"), evJSON, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	n, err := runScan(ctx, cfg, pool, carID)
+	n, err := runScan(ctx, cfg, pool, carID, st)
 	if err != nil || n.processed != 0 {
 		t.Fatalf("counts %+v, err %v; want no clip processed", n, err)
 	}
@@ -260,9 +279,65 @@ func TestScan_UnreadableFolderFailsTheScan(t *testing.T) {
 	pool, ctx := connectTestDB(t)
 	root := t.TempDir()
 	unreadableEventFolder(t, root)
-	cfg, carID := scanCar(t, ctx, pool, root)
-	n, err := runScan(ctx, cfg, pool, carID)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	n, err := runScan(ctx, cfg, pool, carID, st)
 	if err == nil || n.errored != 1 {
 		t.Errorf("counts %+v, err %v; want one failure reported", n, err)
+	}
+	if st.loaded {
+		t.Error("state still loaded after a failed scan; want it reloaded next time")
+	}
+}
+
+// TestScan_NewCameraDoesNotReextract lands a clip's front camera, scans, then
+// lands its back camera and checks that the second scan records the back file
+// without extracting the front file's SEI again.
+func TestScan_NewCameraDoesNotReextract(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root := t.TempDir()
+	recent := filepath.Join(root, "RecentClips")
+	mkdir(t, recent)
+	if err := os.WriteFile(filepath.Join(recent, "2026-01-03_09-00-00-front.mp4"), buildSEIMP4(t, 72, 30.4, -91.1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.trackPoints != 2 {
+		t.Fatalf("first scan: counts %+v, err %v; want the front file extracted", n, err)
+	}
+	trackBefore := func() string {
+		var v string
+		if err := pool.QueryRow(ctx, `
+			SELECT concat_ws('|',
+			  (SELECT string_agg(xmin::text, ',' ORDER BY id) FROM track_points WHERE car_id = $1),
+			  (SELECT s.xmin::text FROM segments s WHERE s.rel_path = 'RecentClips/2026-01-03_09-00-00-front.mp4'))`,
+			carID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := trackBefore()
+
+	if err := os.WriteFile(filepath.Join(recent, "2026-01-03_09-00-00-back.mp4"), buildEmptyMP4(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := runScan(ctx, cfg, pool, carID, st)
+	if err != nil || n.processed != 1 || n.trackPoints != 0 {
+		t.Fatalf("second scan: counts %+v, err %v; want the clip processed without new track points", n, err)
+	}
+	if after := trackBefore(); after != before {
+		t.Errorf("front file's segment or track points were rewritten:\nbefore %s\nafter  %s", before, after)
+	}
+	var segs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM segments s JOIN clips c ON c.id = s.clip_id WHERE c.car_id = $1`,
+		carID).Scan(&segs); err != nil {
+		t.Fatal(err)
+	}
+	if segs != 2 {
+		t.Errorf("segments = %d, want the back file recorded too", segs)
+	}
+
+	// And with both files recorded, a third scan has nothing to do.
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.processed != 0 || n.skipped != 1 {
+		t.Errorf("third scan: counts %+v, err %v; want the clip skipped", n, err)
 	}
 }
