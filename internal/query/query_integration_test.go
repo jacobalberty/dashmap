@@ -29,7 +29,10 @@ func TestQueryReadLayer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect() error: %v", err)
 	}
-	defer pool.Close()
+	// Registered before the row cleanup below so it runs after it (cleanups
+	// are LIFO); a deferred Close ran first and the cleanup silently failed,
+	// leaving the car behind to break the next run.
+	t.Cleanup(pool.Close)
 
 	const carKey = "query-it-test"
 	var carID int64
