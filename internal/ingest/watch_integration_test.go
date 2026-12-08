@@ -304,7 +304,8 @@ func TestScan_UnstorableEventJSONDoesNotBlockIngest(t *testing.T) {
 }
 
 // TestScan_UnreadableFolderFailsTheScan checks that a folder that cannot be
-// read makes the scan report an error, so it is retried.
+// read makes the scan report an error, so it is retried, without dropping the
+// cached state.
 func TestScan_UnreadableFolderFailsTheScan(t *testing.T) {
 	pool, ctx := connectTestDB(t)
 	root := t.TempDir()
@@ -314,8 +315,13 @@ func TestScan_UnreadableFolderFailsTheScan(t *testing.T) {
 	if err == nil || n.errored != 1 {
 		t.Errorf("counts %+v, err %v; want one failure reported", n, err)
 	}
-	if st.loaded {
-		t.Error("state still loaded after a failed scan; want it reloaded next time")
+	// A filesystem failure leaves the cached state valid, so retrying the
+	// unreadable folder must not reload the segments table every time.
+	if _, err := runScan(ctx, cfg, pool, carID, st); err == nil {
+		t.Error("second scan: want the unreadable folder to fail again")
+	}
+	if !st.loaded || st.loads != 1 {
+		t.Errorf("loaded = %v, loads = %d; want the state kept across filesystem failures", st.loaded, st.loads)
 	}
 }
 

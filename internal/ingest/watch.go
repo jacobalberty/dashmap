@@ -2,7 +2,9 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -81,7 +83,9 @@ func watchTree(videoRoot string) (*fsnotify.Watcher, error) {
 			return err
 		}
 		for _, ef := range events {
-			if err := add(ef.absPath); err != nil {
+			// A folder deleted since it was listed needs no watch; its parent
+			// is watched, so the deletion itself triggers a scan.
+			if err := add(ef.absPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		}

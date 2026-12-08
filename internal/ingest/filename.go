@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -110,6 +112,9 @@ func readSegments(dirAbs, videoRoot string) ([]segment, map[string]bool, error) 
 		fi, err := e.Info()
 		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			fi, err = os.Stat(abs)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since the directory was listed
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("stat %s: %w", e.Name(), err)

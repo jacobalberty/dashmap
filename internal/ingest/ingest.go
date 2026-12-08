@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -150,9 +151,14 @@ func (st *scanState) load(ctx context.Context, pool *pgxpool.Pool, carID int64) 
 // cost nothing. It returns an error if anything could not be ingested, so the
 // caller can retry.
 func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, st *scanState) (counts scanCounts, err error) {
+	// After a failed database write the state may not match the database (a
+	// commit can succeed yet report an error), so it is reloaded next time.
+	// Filesystem errors leave it valid: reloading would only cost a full read
+	// of the segments table on every retry of an unreadable folder.
+	var dbFailed atomic.Bool
 	defer func() {
-		if err != nil {
-			st.loaded = false // reload next time
+		if dbFailed.Load() {
+			st.loaded = false
 		}
 	}()
 	if err := st.load(ctx, pool, carID); err != nil {
@@ -210,6 +216,7 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		for _, r := range send {
 			if err := upsertEvents(ctx, pool, carID, []eventRow{r}, st.eventIDs); err != nil {
 				slog.Warn("ingest: cannot upsert event", "folder", r.folder.relPath, "err", err)
+				dbFailed.Store(true)
 				delete(sent, r.folder.relPath)
 				counts.errored++
 			}
@@ -256,6 +263,9 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 		g.Go(func() error {
 			written, tp, err := processClip(gctx, cfg, pool, carID, w.job.kind, w.eventID, w.job.cl, w.prev)
 			if err != nil {
+				if errors.As(err, new(dbError)) {
+					dbFailed.Store(true)
+				}
 				slog.Warn("ingest: clip error", "folder", w.job.folder, "clip_ts", w.job.cl.ts, "err", err)
 				atomic.AddInt64(&counts.errored, 1)
 				return nil // log-and-continue
@@ -405,13 +415,13 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, dbError{err}
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	clipID, err := upsertClip(ctx, tx, carID, eventID, kind, cl.ts)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, dbError{err}
 	}
 	written = map[string]knownSegment{}
 	rate := float32(cfg.SEISampleRate)
@@ -424,7 +434,7 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 		}
 		id, err := upsertSegment(ctx, tx, clipID, s.camera, s.relPath, s.size, s.mtime)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, dbError{err}
 		}
 		k := prev[s.relPath] // probing leaves the extraction provenance as it was
 		k.size, k.mtimeMicro = s.size, s.mtime.UnixMicro()
@@ -436,23 +446,29 @@ func processClip(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ca
 			err = updateSegmentHasSEI(ctx, tx, id, probed[s.relPath])
 		}
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, dbError{err}
 		}
 		written[s.relPath] = k
 	}
 	if extract {
 		if err := replaceTrackPoints(ctx, tx, carID, clipID, repID, rows); err != nil {
-			return nil, 0, err
+			return nil, 0, dbError{err}
 		}
 		if err := updateClipDerived(ctx, tx, clipID, clipLat, clipLon, clipHasSEI, clipDur); err != nil {
-			return nil, 0, err
+			return nil, 0, dbError{err}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, dbError{err}
 	}
 	return written, len(rows), nil
 }
+
+// dbError marks a processClip failure that happened writing to the database,
+// as opposed to reading the clip's files.
+type dbError struct{ error }
+
+func (e dbError) Unwrap() error { return e.error }
 
 // downsample converts a slice of pb.SeiMetadata (in file order) into
 // track_point rows at ~1/rateHz samples per second.  It uses the first sample

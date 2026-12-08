@@ -393,3 +393,16 @@ func TestKnownSegmentExtracted_InexactRates(t *testing.T) {
 		t.Error("a different rate counted as extracted")
 	}
 }
+
+// A file removed between listing the directory and stating it is skipped,
+// not an error that fails the whole directory.
+func TestReadSegments_VanishedFileIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "gone.mp4"), filepath.Join(dir, "2026-01-03_09-00-00-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	segs, _, err := readSegments(dir, dir)
+	if err != nil || len(segs) != 0 {
+		t.Fatalf("segments = %+v, err = %v; want none and no error", segs, err)
+	}
+}
