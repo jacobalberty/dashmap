@@ -1,7 +1,15 @@
 import * as maplibregl from 'maplibre-gl'
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { Protocol } from 'pmtiles'
 import { layers as basemapLayers, namedFlavor } from '@protomaps/basemaps'
 import type { StyleSpecification } from 'maplibre-gl'
+
+// maplibre-gl >= 6.21 loads its worker from `./maplibre-gl-worker.mjs`
+// relative to its own module URL. Once Vite bundles maplibre into
+// assets/index-*.js that file is never emitted, so the request falls through
+// to the SPA index.html and the worker fails to load. Have Vite emit the
+// worker as an asset and point maplibre at it explicitly.
+maplibregl.setWorkerUrl(maplibreWorkerUrl)
 
 let protocolRegistered = false
 
