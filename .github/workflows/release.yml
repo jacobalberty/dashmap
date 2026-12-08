@@ -30,14 +30,14 @@ jobs:
     outputs:
       version: ${{ steps.pick.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Compute next semver from conventional commits
         id: semver
         if: github.event_name == 'workflow_dispatch' && inputs.version == ''
-        uses: paulhatch/semantic-version@v6.0.7
+        uses: paulhatch/semantic-version@5ae1354e589c5a67345fb2c6e65b025ff676d7c7 # v6.0.7
         with:
           tag_prefix: "v"
           major_pattern: "/^[a-z]+(\\(.+\\))?!:|BREAKING[ -]CHANGE/"
@@ -79,7 +79,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -104,7 +104,7 @@ jobs:
 
       - name: Generate changelog from conventional commits
         id: changelog
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           # Built-in config groups conventional commits; works with no prior tag.
           args: --current --strip header
@@ -112,7 +112,7 @@ jobs:
           OUTPUT: RELEASE_NOTES.md
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ env.VERSION }}
           name: ${{ env.VERSION }}

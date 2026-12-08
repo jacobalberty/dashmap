@@ -46,7 +46,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # When called from the release workflow, build the release tag itself
           ref: ${{ inputs.version || github.ref }}
@@ -59,7 +59,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab #v4.1.4
         with:
-          cosign-release: 'v2.2.4'
+          cosign-release: 'v2.6.6'
 
       # Set up BuildKit Docker container builder to be able to build
       # multi-platform images and export cache
