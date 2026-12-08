@@ -59,6 +59,15 @@ func Run(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
 		return fmt.Errorf("upsert car: %w", err)
 	}
 
+	release, err := lockCar(ctx, pool, carID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("lock car: %w", err)
+	}
+	defer release()
+
 	go heartbeat(ctx, pool, carID)
 
 	// What the database holds, remembered between scans so a scan with nothing

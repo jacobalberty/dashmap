@@ -41,6 +41,9 @@ Migrations run automatically on `serve` (`AUTO_MIGRATE=true`). The image runs as
 user, has no shell, and its `HEALTHCHECK` runs `/dashmap healthcheck`. There is **no built-in
 authentication**: run it behind a reverse proxy or auth layer and don't expose it publicly.
 
+Run one `worker` per car. A second worker for the same `CAR_KEY` waits on a database lock
+until the first one stops, so it can be used as a standby, but it never ingests alongside it.
+
 ## Configuration
 
 All settings are environment variables. See [`.env.example`](.env.example).

@@ -445,3 +445,40 @@ func TestScan_MissingRootFails(t *testing.T) {
 		t.Fatal("runScan succeeded on a missing video root")
 	}
 }
+
+// TestRun_WaitsForCarLock checks that a worker started while another holds
+// the car's ingest lock does not scan until the lock is released.
+func TestRun_WaitsForCarLock(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	videoRoot, _, _, _, _, _ := buildVideoRoot(t)
+	cfg := &config.Config{
+		CarKey: "test-car-" + t.Name(), VideoRoot: videoRoot,
+		DefaultFPS: 36, SEISampleRate: 1.0, IngestConcurrency: 2, ScanInterval: time.Hour,
+	}
+	cleanupCar(t, ctx, pool, cfg.CarKey)
+	carID, err := upsertCar(ctx, pool, cfg.CarKey, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockCar(ctx, pool, carID) // the "other" worker
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		if err := Run(runCtx, cfg, pool); err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	time.Sleep(time.Second)
+	if n := clipCount(t, ctx, pool, cfg.CarKey); n != 0 {
+		t.Fatalf("clips = %d while another worker held the lock, want 0", n)
+	}
+	release()
+	waitFor(t, "scan after the lock is released", func() bool { return clipCount(t, ctx, pool, cfg.CarKey) == 2 })
+}

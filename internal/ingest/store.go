@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"hash/fnv"
 	"time"
 
@@ -81,6 +82,46 @@ func upsertCar(ctx context.Context, pool *pgxpool.Pool, key, displayName, hwGen 
 }
 
 // markScanStarted records the start of an ingest scan for a car.
+// ingestLockNamespace is the first key of the per-car advisory lock, so it
+// cannot collide with other users of advisory locks in the same database.
+const ingestLockNamespace int32 = 0x64617368 // "dash"
+
+// lockCar takes the per-car ingest lock on a dedicated connection and holds it
+// until release is called (or the connection drops). The worker keeps its
+// scan state in memory on the assumption that it is the only writer for the
+// car; a second worker for the same car waits here instead of ingesting
+// alongside it with a stale cache.
+func lockCar(ctx context.Context, pool *pgxpool.Pool, carID int64) (release func(), err error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := int32(carID) //nolint:gosec // G115: car ids are small; a wrapped key only risks a shared lock
+	var got bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, ingestLockNamespace, key).Scan(&got); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	if !got {
+		slog.Warn("ingest: another worker holds this car's ingest lock; waiting for it", "car_id", carID)
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, $2)`, ingestLockNamespace, key); err != nil {
+			conn.Release()
+			return nil, err
+		}
+		slog.Info("ingest: acquired the car's ingest lock", "car_id", carID)
+	}
+	return func() {
+		// Unlock on a fresh context: ctx is usually already cancelled here.
+		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, ingestLockNamespace, key); err != nil {
+			// Closing the connection releases the lock instead.
+			_ = conn.Conn().Close(uctx)
+		}
+		conn.Release()
+	}, nil
+}
+
 func markScanStarted(ctx context.Context, pool *pgxpool.Pool, carID int64) error {
 	_, err := pool.Exec(ctx, `
 		INSERT INTO ingest_state (car_id, last_scan_started_at, updated_at)
