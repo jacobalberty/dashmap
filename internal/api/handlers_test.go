@@ -440,7 +440,7 @@ func TestHandleTrack(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
 		t.Fatal(err)
 	}
-	if len(env.Data) != 1 || env.Meta["sampled"] != false || env.Meta["total"] != float64(2) {
+	if len(env.Data) != 1 || env.Meta["sampled"] != false || env.Meta["thinned"] != false || env.Meta["total"] != float64(2) {
 		t.Errorf("data=%v meta=%v", env.Data, env.Meta)
 	}
 
@@ -449,7 +449,7 @@ func TestHandleTrack(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
 		t.Fatal(err)
 	}
-	if env.Meta["sampled"] != true || env.Meta["simplified"] != true {
+	if env.Meta["sampled"] != true || env.Meta["simplified"] != true || env.Meta["thinned"] != true {
 		t.Errorf("sampled meta = %v", env.Meta)
 	}
 

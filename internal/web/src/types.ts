@@ -105,6 +105,9 @@ export interface ClipTrackPoint {
 
 export interface TrackMeta {
   simplified: boolean
+  /** Points were dropped by the server's caps; a narrower range shows more. */
+  thinned: boolean
+  sampled: boolean
   runs: number
   returned: number
   total: number

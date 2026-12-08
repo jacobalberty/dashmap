@@ -12,18 +12,21 @@ const metersPerDegLat = 111320.0
 // buildTrackRuns splits ordered points into runs (breaking when the gap between
 // consecutive points exceeds gap), simplifies each run with Douglas–Peucker at
 // toleranceM, and applies a global uniform stride if the total still exceeds
-// maxPoints. It returns the runs and the total number of points returned.
-func buildTrackRuns(points []query.TrackPoint, gap time.Duration, toleranceM float64, maxPoints int) ([][]query.TrackPoint, int) {
-	runs := splitRuns(points, gap)
+// maxPoints. It returns the runs, the total number of points returned, and
+// whether the stride had to drop points (which loses detail, unlike the
+// tolerance-bounded simplification).
+func buildTrackRuns(points []query.TrackPoint, gap time.Duration, toleranceM float64, maxPoints int) (runs [][]query.TrackPoint, total int, strided bool) {
+	runs = splitRuns(points, gap)
 	for i, run := range runs {
 		runs[i] = douglasPeucker(run, toleranceM)
 	}
-	total := countPoints(runs)
+	total = countPoints(runs)
 	if maxPoints > 0 && total > maxPoints {
 		runs = strideRuns(runs, total, maxPoints)
 		total = countPoints(runs)
+		strided = true
 	}
-	return runs, total
+	return runs, total, strided
 }
 
 func splitRuns(points []query.TrackPoint, gap time.Duration) [][]query.TrackPoint {

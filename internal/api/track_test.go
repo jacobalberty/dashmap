@@ -58,9 +58,9 @@ func TestBuildTrackRunsStrideCap(t *testing.T) {
 		}
 		pts = append(pts, pt(i, float64(i)*0.001, lon))
 	}
-	runs, returned := buildTrackRuns(pts, time.Minute, 1, 20)
-	if returned > 20 {
-		t.Fatalf("returned %d points, want <= 20", returned)
+	runs, returned, strided := buildTrackRuns(pts, time.Minute, 1, 20)
+	if returned > 20 || !strided {
+		t.Fatalf("returned %d points (strided %v), want <= 20 and strided", returned, strided)
 	}
 	if len(runs) != 1 {
 		t.Fatalf("got %d runs, want 1", len(runs))
@@ -68,12 +68,12 @@ func TestBuildTrackRunsStrideCap(t *testing.T) {
 }
 
 func TestBuildTrackRunsEmpty(t *testing.T) {
-	runs, returned := buildTrackRuns(nil, time.Minute, 5, 100)
+	runs, returned, strided := buildTrackRuns(nil, time.Minute, 5, 100)
 	if runs == nil {
 		t.Fatal("runs is nil, want non-nil empty slice")
 	}
-	if len(runs) != 0 || returned != 0 {
-		t.Fatalf("got %d runs / %d returned, want 0/0", len(runs), returned)
+	if len(runs) != 0 || returned != 0 || strided {
+		t.Fatalf("got %d runs / %d returned / strided %v, want 0/0/false", len(runs), returned, strided)
 	}
 }
 

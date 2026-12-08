@@ -196,13 +196,17 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}
-	runs, returned := buildTrackRuns(pts, s.deps.Cfg.TrackGap, s.deps.Cfg.TrackSimplifyM, s.deps.Cfg.TrackMaxPoints)
+	runs, returned, strided := buildTrackRuns(pts, s.deps.Cfg.TrackGap, s.deps.Cfg.TrackSimplifyM, s.deps.Cfg.TrackMaxPoints)
 	meta := map[string]any{
 		"simplified": sampled || returned < len(pts),
 		"sampled":    sampled,
-		"runs":       len(runs),
-		"returned":   returned,
-		"total":      len(pts),
+		// thinned: detail was lost to the row or point caps, so a narrower range
+		// would show more. Douglas–Peucker alone (simplified) loses none that is
+		// visible at the configured tolerance.
+		"thinned":  sampled || strided,
+		"runs":     len(runs),
+		"returned": returned,
+		"total":    len(pts),
 	}
 	writeJSON(w, http.StatusOK, runs, meta)
 }

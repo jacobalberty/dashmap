@@ -213,7 +213,7 @@ watch(() => store.markersCapped, (capped) => {
 })
 
 watch(() => store.trackMeta, (meta) => {
-  if (meta?.simplified && !store.markersCapped) {
+  if (meta?.thinned && !store.markersCapped) {
     noticeText.value = 'Track simplified — narrow the range for full resolution.'
   }
 })
