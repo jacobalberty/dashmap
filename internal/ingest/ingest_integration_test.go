@@ -205,7 +205,7 @@ func TestIngest_SyntheticVideoRoot(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM events WHERE car_id=$1`, carID)
 		_, _ = pool.Exec(ctx, `DELETE FROM cars WHERE id=$1`, carID)
 	})
-	counts, _, err := runScan(ctx, cfg, pool, carID)
+	counts, err := runScan(ctx, cfg, pool, carID)
 	if err != nil {
 		t.Fatalf("runScan: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestIngest_SyntheticVideoRoot(t *testing.T) {
 	}
 
 	// Idempotency: second scan must not change row counts.
-	counts2, _, err := runScan(ctx, cfg, pool, carID)
+	counts2, err := runScan(ctx, cfg, pool, carID)
 	if err != nil {
 		t.Fatalf("runScan 2: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestIngest_RealTree(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM cars WHERE id=$1`, carID)
 	})
 
-	counts, _, err := runScan(ctx, cfg, pool, carID)
+	counts, err := runScan(ctx, cfg, pool, carID)
 	if err != nil {
 		t.Fatalf("runScan: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestIngest_RealTree(t *testing.T) {
 	}
 
 	// Second scan: row counts must not increase.
-	counts2, _, err := runScan(ctx, cfg, pool, carID)
+	counts2, err := runScan(ctx, cfg, pool, carID)
 	if err != nil {
 		t.Fatalf("runScan 2: %v", err)
 	}

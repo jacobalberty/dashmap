@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 )
 
 // ClipKind mirrors the DB check constraint values.
@@ -16,19 +16,15 @@ const (
 	KindSentry ClipKind = "sentry"
 )
 
+// folderTSLayout is the name format of event folders and of segment timestamps.
+const folderTSLayout = "2006-01-02_15-04-05"
+
 // eventFolder represents one SavedClips or SentryClips event subfolder.
 type eventFolder struct {
-	kind    ClipKind
-	absPath string
-	relPath string // relative to videoRoot
-}
-
-func newEventFolder(kind ClipKind, absPath, videoRoot string) eventFolder {
-	rel, err := filepath.Rel(videoRoot, absPath)
-	if err != nil {
-		rel = absPath
-	}
-	return eventFolder{kind: kind, absPath: absPath, relPath: filepath.ToSlash(rel)}
+	kind     ClipKind
+	absPath  string
+	relPath  string    // relative to videoRoot
+	folderTS time.Time // parsed from the folder name, as UTC
 }
 
 // detectRoot returns whichever of videoRoot or videoRoot/TeslaCam contains at
@@ -61,29 +57,19 @@ func statDir(p string) (bool, error) {
 	return fi.IsDir(), nil
 }
 
-// folders is what walkFolders found under the layout root.
-type folders struct {
-	events    []eventFolder
-	recentAbs string // the RecentClips directory, "" if absent
-	// unreadable are SavedClips/SentryClips entries that could not be checked
-	// (permission or I/O errors). They may be event folders, so callers retry
-	// or watch them rather than skip them.
-	unreadable []eventFolder
-}
-
-// walkFolders yields all event folders and the RecentClips directory (if
-// present) under root. Missing subdirectories are skipped; ones that cannot be
-// read are an error, or for single event folders, listed as unreadable.
-func walkFolders(root, videoRoot string) (folders, error) {
-	var f folders
-
+// walkFolders lists the event folders and the RecentClips directory (if
+// present) under root. Only entries named like an event folder (a timestamp)
+// count, which also leaves out hidden staging directories. An entry that
+// cannot be checked is still listed, so that reading it fails and the scan is
+// retried rather than the folder silently skipped.
+func walkFolders(root, videoRoot string) (events []eventFolder, recentAbs string, _ error) {
 	recent := filepath.Join(root, "RecentClips")
 	ok, err := statDir(recent)
 	if err != nil {
-		return folders{}, err
+		return nil, "", err
 	}
 	if ok {
-		f.recentAbs = recent
+		recentAbs = recent
 	}
 
 	for _, pair := range []struct {
@@ -94,29 +80,33 @@ func walkFolders(root, videoRoot string) (folders, error) {
 		{filepath.Join(root, "SentryClips"), KindSentry},
 	} {
 		entries, err := os.ReadDir(pair.dir)
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return folders{}, err
+			return nil, "", err
 		}
 		for _, e := range entries {
-			// Hidden entries (e.g. a ".staging" dir) are never event folders:
-			// their names are not timestamps, and the watcher ignores them.
-			if strings.HasPrefix(e.Name(), ".") {
+			ts, err := time.Parse(folderTSLayout, e.Name())
+			if err != nil {
 				continue
 			}
 			abs := filepath.Join(pair.dir, e.Name())
 			// statDir follows symlinks, so symlinked dirs are included.
-			ok, err := statDir(abs)
-			if err != nil {
-				f.unreadable = append(f.unreadable, newEventFolder(pair.kind, abs, videoRoot))
+			if ok, err := statDir(abs); !ok && err == nil {
 				continue
 			}
-			if ok {
-				f.events = append(f.events, newEventFolder(pair.kind, abs, videoRoot))
+			rel, err := filepath.Rel(videoRoot, abs)
+			if err != nil {
+				rel = abs
 			}
+			events = append(events, eventFolder{
+				kind:     pair.kind,
+				absPath:  abs,
+				relPath:  filepath.ToSlash(rel),
+				folderTS: ts.UTC(),
+			})
 		}
 	}
-	return f, nil
+	return events, recentAbs, nil
 }
