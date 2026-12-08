@@ -4,7 +4,15 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
-import { addArrowImage, addPinImage } from '@/lib/map'
+import {
+  addTrackMapLayers,
+  emptyFC,
+  TRACK_SRC,
+  ENDPOINTS_SRC,
+  MARKERS_SRC,
+  SPIDER_SRC,
+  SPIDER_LEGS_SRC,
+} from '@/lib/trackMapLayers'
 import { useMapLifecycle } from '@/composables/useMapLifecycle'
 import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, spiderGeoJSON, computeBounds } from '@/lib/geo'
 import type { ClipMarker } from '@/types'
@@ -20,12 +28,6 @@ let map: maplibregl.Map | null = null
 let spiderOpen = false
 let popup: maplibregl.Popup | null = null
 
-const TRACK_SRC = 'track'
-const ENDPOINTS_SRC = 'endpoints'
-const MARKERS_SRC = 'markers'
-const SPIDER_SRC = 'spider'
-const SPIDER_LEGS_SRC = 'spider-legs'
-
 const { ready } = useMapLifecycle(container, {
   options: () => ({ zoom: 4, center: [-98, 39], fadeDuration: 150 }),
   onCreate: (m) => {
@@ -37,136 +39,7 @@ const { ready } = useMapLifecycle(container, {
 })
 
 function addLayers(map: maplibregl.Map) {
-  addArrowImage(map)
-  addPinImage(map, 'pin-start', '#34d399')
-  addPinImage(map, 'pin-end', '#f87171')
-
-  // ── Track ────────────────────────────────────────────────────────────────
-  map.addSource(TRACK_SRC, { type: 'geojson', data: emptyFC() })
-  map.addSource(ENDPOINTS_SRC, { type: 'geojson', data: emptyFC() })
-
-  map.addLayer({
-    id: 'track-line',
-    type: 'line',
-    source: TRACK_SRC,
-    layout: { 'line-join': 'round', 'line-cap': 'round' },
-    paint: { 'line-color': '#4f8ef7', 'line-width': 2.5, 'line-opacity': 0.85 },
-  })
-
-  map.addLayer({
-    id: 'track-arrows',
-    type: 'symbol',
-    source: TRACK_SRC,
-    layout: {
-      'symbol-placement': 'line',
-      'symbol-spacing': 60,
-      'icon-image': 'track-arrow',
-      'icon-size': 0.9,
-      'icon-rotation-alignment': 'map',
-      'icon-keep-upright': false,
-      'icon-allow-overlap': false,
-    },
-  })
-
-  map.addLayer({
-    id: 'track-endpoints',
-    type: 'symbol',
-    source: ENDPOINTS_SRC,
-    layout: {
-      'icon-image': ['match', ['get', 'role'], 'start', 'pin-start', 'pin-end'],
-      'icon-size': 1,
-      'icon-allow-overlap': true,
-    },
-  })
-
-  // ── Markers ──────────────────────────────────────────────────────────────
-  map.addSource(MARKERS_SRC, {
-    type: 'geojson',
-    data: emptyFC(),
-    cluster: true,
-    clusterMaxZoom: 16,
-    clusterRadius: 40,
-  })
-
-  // Cluster circles
-  map.addLayer({
-    id: 'markers-clusters',
-    type: 'circle',
-    source: MARKERS_SRC,
-    filter: ['has', 'point_count'],
-    paint: {
-      'circle-color': ['step', ['get', 'point_count'], '#4f8ef7', 5, '#a78bfa', 20, '#f59e0b'],
-      'circle-radius': ['step', ['get', 'point_count'], 14, 5, 18, 20, 22],
-      'circle-stroke-width': 2,
-      'circle-stroke-color': 'rgba(255,255,255,0.2)',
-    },
-  })
-
-  map.addLayer({
-    id: 'markers-cluster-count',
-    type: 'symbol',
-    source: MARKERS_SRC,
-    filter: ['has', 'point_count'],
-    layout: {
-      'text-field': '{point_count_abbreviated}',
-      'text-font': ['Noto Sans Bold'],
-      'text-size': 11,
-    },
-    paint: { 'text-color': '#fff' },
-  })
-
-  // Individual (unclustered) markers
-  map.addLayer({
-    id: 'markers-unclustered',
-    type: 'circle',
-    source: MARKERS_SRC,
-    filter: ['!', ['has', 'point_count']],
-    paint: {
-      'circle-radius': 6,
-      'circle-color': [
-        'match', ['get', 'kind'],
-        'sentry', '#f59e0b',
-        'saved', '#60a5fa',
-        '#94a3b8',
-      ],
-      'circle-stroke-width': 2,
-      'circle-stroke-color': [
-        'case',
-        ['==', ['get', 'id'], store.selectedClipId ?? -1],
-        '#fff',
-        'rgba(255,255,255,0.25)',
-      ],
-      'circle-stroke-opacity': 1,
-    },
-  })
-
-  // ── Spider ───────────────────────────────────────────────────────────────
-  map.addSource(SPIDER_SRC, { type: 'geojson', data: emptyFC() })
-  map.addSource(SPIDER_LEGS_SRC, { type: 'geojson', data: emptyFC() })
-
-  map.addLayer({
-    id: 'spider-legs',
-    type: 'line',
-    source: SPIDER_LEGS_SRC,
-    paint: { 'line-color': 'rgba(255,255,255,0.25)', 'line-width': 1 },
-  })
-
-  map.addLayer({
-    id: 'spider-markers',
-    type: 'circle',
-    source: SPIDER_SRC,
-    paint: {
-      'circle-radius': 7,
-      'circle-color': [
-        'match', ['get', 'kind'],
-        'sentry', '#f59e0b',
-        'saved', '#60a5fa',
-        '#94a3b8',
-      ],
-      'circle-stroke-width': 2,
-      'circle-stroke-color': 'rgba(255,255,255,0.5)',
-    },
-  })
+  addTrackMapLayers(map, store.selectedClipId)
 
   // ── Click handlers ───────────────────────────────────────────────────────
   map.on('click', 'markers-clusters', onClusterClick)
@@ -219,10 +92,6 @@ watch(() => store.trackMeta, (meta) => {
 })
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-function emptyFC() {
-  return { type: 'FeatureCollection' as const, features: [] }
-}
 
 function updateMapData(runs: typeof store.trackRuns, markers: typeof store.markers) {
   if (!map) return
