@@ -145,6 +145,7 @@ func scanCar(t *testing.T, ctx context.Context, pool *pgxpool.Pool, root string)
 	cfg := &config.Config{
 		CarKey: "test-car-" + t.Name(), VideoRoot: root,
 		DefaultFPS: 36, SEISampleRate: 1.0, IngestConcurrency: 2,
+		PruneMissing: true, PruneMaxFraction: 0.5,
 	}
 	cleanupCar(t, ctx, pool, cfg.CarKey)
 	carID, err := upsertCar(ctx, pool, cfg.CarKey, "", "")
@@ -484,4 +485,104 @@ func TestRun_WaitsForCarLock(t *testing.T) {
 	}
 	release()
 	waitFor(t, "scan after the lock is released", func() bool { return clipCount(t, ctx, pool, cfg.CarKey) == 2 })
+}
+
+// carRows counts the car's events, clips, segments and track points.
+func carRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, carID int64) (events, clips, segs, points int) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM events WHERE car_id = $1),
+		       (SELECT count(*) FROM clips WHERE car_id = $1),
+		       (SELECT count(*) FROM segments s JOIN clips c ON c.id = s.clip_id WHERE c.car_id = $1),
+		       (SELECT count(*) FROM track_points WHERE car_id = $1)`, carID).
+		Scan(&events, &clips, &segs, &points); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+// TestScan_PrunesDeletedFootage deletes one clip's file and checks the next
+// scan removes its clip and segment rows, and nothing else.
+func TestScan_PrunesDeletedFootage(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root, folderTS, clipTS, clip2TS, _, _ := buildVideoRoot(t)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(root, "SavedClips", folderTS.Format(folderTSLayout))
+	if err := os.Remove(filepath.Join(folder, clip2TS.Format(folderTSLayout)+"-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	n, err := runScan(ctx, cfg, pool, carID, st)
+	if err != nil || n.pruned != (pruneCounts{segments: 1, clips: 1}) {
+		t.Fatalf("counts %+v, err %v; want one segment and its clip pruned", n, err)
+	}
+	if e, c, s, p := carRows(t, ctx, pool, carID); e != 1 || c != 1 || s != 2 || p != 2 {
+		t.Errorf("rows = %d events, %d clips, %d segments, %d points; want 1, 1, 2, 2", e, c, s, p)
+	}
+	// The cache forgot the file, so a third scan has nothing to do.
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.processed != 0 || n.pruned != (pruneCounts{}) {
+		t.Errorf("third scan: counts %+v, err %v", n, err)
+	}
+
+	// Deleting the representative (front) file of the remaining clip drops its
+	// track, and the next scan rebuilds it from the back file (no SEI here).
+	if err := os.Remove(filepath.Join(folder, clipTS.Format(folderTSLayout)+"-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PruneMaxFraction = 1 // one of two files
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, c, s, p := carRows(t, ctx, pool, carID); c != 1 || s != 1 || p != 0 {
+		t.Errorf("after deleting front: %d clips, %d segments, %d points; want 1, 1, 0", c, s, p)
+	}
+}
+
+// TestScan_PruneGuards checks pruning does nothing when the whole tree looks
+// gone (an unmounted or empty drive) or when it is disabled, and that a
+// deleted event folder is pruned once the fraction allows it.
+func TestScan_PruneGuards(t *testing.T) {
+	pool, ctx := connectTestDB(t)
+	root, folderTS, _, _, _, _ := buildVideoRoot(t)
+	cfg, carID, st := scanCar(t, ctx, pool, root)
+	if _, err := runScan(ctx, cfg, pool, carID, st); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(root, "SavedClips", folderTS.Format(folderTSLayout))
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+
+	// Everything is missing: the empty-tree guard holds.
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.pruned != (pruneCounts{}) {
+		t.Fatalf("empty tree: counts %+v, err %v; want nothing pruned", n, err)
+	}
+
+	// With other footage present, losing all of this folder (3 of 4 files) is
+	// over the 0.5 fraction.
+	recent := filepath.Join(root, "RecentClips")
+	mkdir(t, recent)
+	if err := os.WriteFile(filepath.Join(recent, "2026-01-03_09-00-00-front.mp4"), buildEmptyMP4(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.pruned != (pruneCounts{}) {
+		t.Fatalf("over fraction: counts %+v, err %v; want nothing pruned", n, err)
+	}
+
+	cfg.PruneMissing = false
+	cfg.PruneMaxFraction = 1
+	if n, err := runScan(ctx, cfg, pool, carID, st); err != nil || n.pruned != (pruneCounts{}) {
+		t.Fatalf("disabled: counts %+v, err %v; want nothing pruned", n, err)
+	}
+
+	cfg.PruneMissing = true
+	n, err := runScan(ctx, cfg, pool, carID, st)
+	if err != nil || n.pruned != (pruneCounts{segments: 3, clips: 2, events: 1}) {
+		t.Fatalf("allowed: counts %+v, err %v; want the folder's 3 segments, 2 clips and event pruned", n, err)
+	}
+	if e, c, s, p := carRows(t, ctx, pool, carID); e != 0 || c != 1 || s != 1 || p != 0 {
+		t.Errorf("rows = %d events, %d clips, %d segments, %d points; want only the recent clip", e, c, s, p)
+	}
 }

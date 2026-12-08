@@ -181,3 +181,19 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPruneSettings(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.PruneMissing || c.PruneMaxFraction != 0.5 {
+		t.Errorf("defaults: PruneMissing=%v PruneMaxFraction=%v", c.PruneMissing, c.PruneMaxFraction)
+	}
+	for _, v := range []string{"0", "1.5", "x"} {
+		t.Setenv("PRUNE_MAX_FRACTION", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("PRUNE_MAX_FRACTION=%s accepted", v)
+		}
+	}
+}

@@ -164,6 +164,55 @@ func markScanCompleted(ctx context.Context, pool *pgxpool.Pool, carID int64, c s
 	return err
 }
 
+// pruneMissing deletes the car's segments at paths (files no longer on disk),
+// then clips left with no segments, then events whose folder is not in
+// keepFolders and that have no clips left. Track points go with their segments
+// (ON DELETE CASCADE). It returns what it deleted, including the folders of the
+// deleted events.
+func pruneMissing(ctx context.Context, pool *pgxpool.Pool, carID int64, paths, keepFolders []string) (n pruneCounts, folders []string, err error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return n, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM segments s USING clips c
+		WHERE s.clip_id = c.id AND c.car_id = $1 AND s.rel_path = ANY($2)`,
+		carID, paths)
+	if err != nil {
+		return n, nil, err
+	}
+	n.segments = tag.RowsAffected()
+
+	tag, err = tx.Exec(ctx, `
+		DELETE FROM clips c
+		WHERE c.car_id = $1 AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.clip_id = c.id)`,
+		carID)
+	if err != nil {
+		return n, nil, err
+	}
+	n.clips = tag.RowsAffected()
+
+	rows, err := tx.Query(ctx, `
+		DELETE FROM events e
+		WHERE e.car_id = $1 AND e.folder_rel_path <> ALL($2)
+		  AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.event_id = e.id)
+		RETURNING e.folder_rel_path`,
+		carID, keepFolders)
+	if err != nil {
+		return n, nil, err
+	}
+	folders, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return n, nil, err
+	}
+	n.events = int64(len(folders))
+	return n, folders, tx.Commit(ctx)
+}
+
+type pruneCounts struct{ segments, clips, events int64 }
+
 // updateCarHW updates only the hw_generation when it has changed.
 func updateCarHW(ctx context.Context, pool *pgxpool.Pool, carID int64, hwGen string) error {
 	_, err := pool.Exec(ctx, `

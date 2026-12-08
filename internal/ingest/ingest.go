@@ -168,6 +168,7 @@ type scanCounts struct {
 	skipped     int64 // clips already up to date
 	errored     int64 // folders or clips that failed
 	trackPoints int64
+	pruned      pruneCounts
 }
 
 // clipJob is one clip found by a scan.
@@ -381,7 +382,67 @@ func runScan(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID 
 	if counts.errored > 0 {
 		return counts, fmt.Errorf("%d folders or clips failed", counts.errored)
 	}
+	if cfg.PruneMissing {
+		folders := make([]string, len(events))
+		for i, ef := range events {
+			folders[i] = ef.relPath
+		}
+		if err := prune(ctx, cfg, pool, carID, st, jobs, folders, &counts); err != nil {
+			dbFailed.Store(true)
+			return counts, fmt.Errorf("prune: %w", err)
+		}
+	}
 	return counts, nil
+}
+
+// prune deletes the rows of footage that is no longer on disk. It runs only
+// after a scan in which every folder and clip was read, so a file it does not
+// see is really gone rather than unreadable. As a guard against a drive that
+// is unmounted, empty or half-synced, it does nothing when the tree holds no
+// footage at all, or when more than cfg.PruneMaxFraction of the car's
+// segments would go.
+func prune(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, carID int64, st *scanState,
+	jobs []clipJob, folders []string, counts *scanCounts) error {
+	seen := map[string]bool{}
+	for _, j := range jobs {
+		for _, s := range j.cl.segments {
+			seen[s.relPath] = true
+		}
+	}
+	var missing []string
+	for p := range st.segments {
+		if !seen[p] {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if len(seen) == 0 {
+		slog.Warn("ingest: footage tree is empty; not pruning", "would_prune", len(missing))
+		return nil
+	}
+	if frac := float64(len(missing)) / float64(len(st.segments)); frac > cfg.PruneMaxFraction {
+		slog.Warn("ingest: too much footage missing at once; not pruning "+
+			"(raise PRUNE_MAX_FRACTION if this deletion is intended)",
+			"missing", len(missing), "known", len(st.segments), "max_fraction", cfg.PruneMaxFraction)
+		return nil
+	}
+	n, gone, err := pruneMissing(ctx, pool, carID, missing, folders)
+	if err != nil {
+		return err
+	}
+	for _, p := range missing {
+		delete(st.segments, p)
+	}
+	for _, f := range gone {
+		delete(st.eventIDs, f)
+		delete(st.eventSent, f)
+	}
+	counts.pruned = n
+	slog.Info("ingest: pruned footage no longer on disk",
+		"segments", n.segments, "clips", n.clips, "events", n.events)
+	return nil
 }
 
 // clipUpToDate reports whether the database already holds cl as it is on disk:

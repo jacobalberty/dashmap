@@ -48,7 +48,9 @@ type Config struct {
 	TrackMaxRows      int           // most track points /api/track loads before sampling
 	ClipMarkersMax    int           // hard cap on /api/clip-markers rows
 	ClipsDefaultLimit int           // default /api/clips page size
-	ClipsMaxLimit     int           // max /api/clips page size
+	ClipsMaxLimit     int
+	PruneMissing      bool    // delete rows for footage no longer on disk
+	PruneMaxFraction  float64 // refuse to prune more than this share of a car's segments in one scan           // max /api/clips page size
 }
 
 func Load() (*Config, error) {
@@ -158,6 +160,14 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.PruneMissing, err = getEnvBool("PRUNE_MISSING", true); err != nil {
+		return nil, err
+	}
+	frac, err := strconv.ParseFloat(getEnv("PRUNE_MAX_FRACTION", "0.5"), 64)
+	if err != nil || !(frac > 0 && frac <= 1) {
+		return nil, fmt.Errorf("invalid PRUNE_MAX_FRACTION %q: want a number in (0, 1]", getEnv("PRUNE_MAX_FRACTION", ""))
+	}
+	c.PruneMaxFraction = frac
 	if c.ClipsDefaultLimit > c.ClipsMaxLimit {
 		return nil, fmt.Errorf("CLIPS_DEFAULT_LIMIT (%d) must not exceed CLIPS_MAX_LIMIT (%d)",
 			c.ClipsDefaultLimit, c.ClipsMaxLimit)

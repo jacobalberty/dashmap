@@ -17,8 +17,8 @@ import (
 
 // The watcher is only a trigger: any change in the footage tree leads to a
 // full scan, which is cheap because unchanged clips cost no writes. It never
-// works out what changed from event paths, so moves, deletions and layout
-// changes need no special handling. Each scan watches the tree afresh before
+// works out what changed from event paths, so moves and layout changes need no
+// special handling, and deletions are picked up by the scan's pruning step. Each scan watches the tree afresh before
 // walking it, so the watches always match what is on disk.
 
 // maxWatchDelay caps how long a steady stream of events (a long rsync) can hold
