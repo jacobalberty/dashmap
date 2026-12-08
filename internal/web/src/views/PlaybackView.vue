@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getClipDetail, getClipTrack } from '@/lib/api'
 import { formatLocalDate, localTz } from '@/lib/datetime'
 import { backendTelemetry, extendTrack } from '@/lib/playback'
 import { usePlaybackSync } from '@/composables/usePlaybackSync'
+import { usePlaybackKeyboard, usePlaybackPrefs } from '@/composables/usePlaybackControls'
 import CameraGrid from '@/components/CameraGrid.vue'
 import TransportBar from '@/components/TransportBar.vue'
 import SeiHud from '@/components/SeiHud.vue'
@@ -26,42 +27,8 @@ const sync = usePlaybackSync()
 
 // ── prefs (localStorage) ──────────────────────────────────────────────────────
 
-interface Prefs {
-  autoplayNext: boolean
-  showHud: boolean
-  mapExpanded: boolean
-  rate: number
-  speedUnit: 'mph' | 'kmh'
-}
-
-const DEFAULT_PREFS: Prefs = { autoplayNext: true, showHud: true, mapExpanded: true, rate: 1, speedUnit: 'mph' }
-
-// Stored prefs come from localStorage, which anything (an older version, a
-// hand edit) may have written: each field is kept only if it has the right
-// shape, so a bad value can't reach the video rate or the HUD.
-function loadPrefs(): Prefs {
-  const prefs = { ...DEFAULT_PREFS }
-  let stored: Record<string, unknown> = {}
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem('dashmap-playback-prefs') ?? '{}')
-    if (parsed && typeof parsed === 'object') stored = parsed as Record<string, unknown>
-  } catch {
-    return prefs
-  }
-  for (const key of ['autoplayNext', 'showHud', 'mapExpanded'] as const) {
-    if (typeof stored[key] === 'boolean') prefs[key] = stored[key]
-  }
-  if (typeof stored.rate === 'number' && stored.rate >= 0.25 && stored.rate <= 16) prefs.rate = stored.rate
-  if (stored.speedUnit === 'mph' || stored.speedUnit === 'kmh') prefs.speedUnit = stored.speedUnit
-  return prefs
-}
-
-const prefs = ref<Prefs>(loadPrefs())
-
-watch(prefs, (p) => {
-  try { localStorage.setItem('dashmap-playback-prefs', JSON.stringify(p)) } catch { /* ignore storage errors */ }
-  sync.setRate(p.rate)
-}, { deep: true })
+const prefs = usePlaybackPrefs()
+watch(() => prefs.value.rate, (r) => sync.setRate(r))
 
 // ── derived telemetry ─────────────────────────────────────────────────────────
 
@@ -151,45 +118,25 @@ watch(sync.playing, (nowPlaying, wasPlaying) => {
 
 // ── keyboard shortcuts ────────────────────────────────────────────────────────
 
-function onKeyDown(e: KeyboardEvent) {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
-  if (e.target instanceof HTMLTextAreaElement) return
-  // Leave browser and OS shortcuts (Ctrl+N, Cmd+M, Alt+Left, ...) alone.
-  if (e.ctrlKey || e.metaKey || e.altKey) return
-
-  switch (e.key) {
-    case ' ':
-      e.preventDefault()
+usePlaybackKeyboard((sc) => {
+  switch (sc.kind) {
+    case 'toggle':
       sync.toggle()
       break
-    case 'ArrowLeft':
-      e.preventDefault()
-      sync.seekBy(-10)
+    case 'seek':
+      sync.seekBy(sc.seconds)
       break
-    case 'ArrowRight':
-      e.preventDefault()
-      sync.seekBy(10)
-      break
-    case 'm':
-    case 'M':
+    case 'toggleHud':
       if (hasSei.value) prefs.value.showHud = !prefs.value.showHud
       break
-    case 'n':
-    case 'N':
+    case 'next':
       if (clip.value?.next_clip_id) router.push(`/clip/${clip.value.next_clip_id}`)
       break
-    default:
-      if (/^[1-6]$/.test(e.key)) {
-        const idx = parseInt(e.key) - 1
-        if (clip.value && idx < clip.value.segments.length) {
-          cameraGridRef.value?.focusIndex(idx)
-        }
-      }
+    case 'focusCamera':
+      if (clip.value && sc.index < clip.value.segments.length) cameraGridRef.value?.focusIndex(sc.index)
+      break
   }
-}
-
-onMounted(() => window.addEventListener('keydown', onKeyDown))
-onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
+})
 
 // ── transport handlers ────────────────────────────────────────────────────────
 
