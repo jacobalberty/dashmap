@@ -76,7 +76,7 @@ func TestWalkFolders(t *testing.T) {
 	sentry := filepath.Join(root, "SentryClips", "2026-01-03_08-00-00")
 	mkdir(t, saved)
 	mkdir(t, sentry)
-	mkdir(t, filepath.Join(root, "SavedClips", ".staging"))    // hidden
+	mkdir(t, filepath.Join(root, "SavedClips", ".staging"))     // hidden
 	mkdir(t, filepath.Join(root, "SavedClips", "not-a-folder")) // not a timestamp
 	write(t, filepath.Join(root, "SavedClips", "2026-01-04_08-00-00"))
 	mkdir(t, filepath.Join(root, "RecentClips"))
@@ -164,6 +164,7 @@ func TestRelevant(t *testing.T) {
 // returns whatever fail says.
 type loop struct {
 	scans chan struct{}
+	sched schedule // zero: defaultSchedule
 	fail  func(call int) error
 	calls int
 }
@@ -216,7 +217,11 @@ func startLoop(t *testing.T, cfg *config.Config, l *loop) {
 	l.scans = make(chan struct{}, 100)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { watchLoop(ctx, cfg, l.scan); close(done) }()
+	sched := l.sched
+	if sched == (schedule{}) {
+		sched = defaultSchedule
+	}
+	go func() { watchLoop(ctx, cfg, sched, l.scan); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	l.next(t, "the initial scan")
 }
@@ -304,11 +309,9 @@ func TestWatchLoop_LayoutChanges(t *testing.T) {
 }
 
 func TestWatchLoop_RetriesFailedScan(t *testing.T) {
-	oldMin := retryMin
-	retryMin = 50 * time.Millisecond
-	t.Cleanup(func() { retryMin = oldMin })
-
-	l := &loop{fail: func(call int) error {
+	sched := defaultSchedule
+	sched.retryMin = 50 * time.Millisecond
+	l := &loop{sched: sched, fail: func(call int) error {
 		if call <= 2 {
 			return errors.New("database down")
 		}
@@ -321,12 +324,8 @@ func TestWatchLoop_RetriesFailedScan(t *testing.T) {
 }
 
 func TestWatchLoop_PollsUntilTheTreeCanBeWatched(t *testing.T) {
-	oldPoll := pollInterval
-	pollInterval = 100 * time.Millisecond
-	t.Cleanup(func() { pollInterval = oldPoll })
-
 	root := filepath.Join(t.TempDir(), "footage")
-	l := &loop{}
+	l := &loop{sched: fastPoll()}
 	startLoop(t, watching(root), l)
 	l.next(t, "poll while VIDEO_ROOT is missing")
 
@@ -340,13 +339,9 @@ func TestWatchLoop_PollsUntilTheTreeCanBeWatched(t *testing.T) {
 }
 
 func TestWatchLoop_RootRemovedFallsBackToPolling(t *testing.T) {
-	oldPoll := pollInterval
-	pollInterval = 100 * time.Millisecond
-	t.Cleanup(func() { pollInterval = oldPoll })
-
 	root := filepath.Join(t.TempDir(), "footage")
 	mkdir(t, filepath.Join(root, "SavedClips"))
-	l := &loop{}
+	l := &loop{sched: fastPoll()}
 	startLoop(t, watching(root), l)
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
@@ -362,4 +357,44 @@ func TestWatchLoop_PollsWithoutWatch(t *testing.T) {
 	startLoop(t, cfg, l)
 	l.next(t, "first poll")
 	l.next(t, "second poll")
+}
+
+// fastPoll is the default schedule with polling shortened for tests.
+func fastPoll() schedule {
+	s := defaultSchedule
+	s.poll = 100 * time.Millisecond
+	return s
+}
+
+func TestScheduleNextScan(t *testing.T) {
+	s := schedule{poll: 5 * time.Minute}
+	for _, tc := range []struct {
+		retry, interval time.Duration
+		watching        bool
+		want            time.Duration
+	}{
+		{0, 0, true, 0},                             // watched, no interval: events only
+		{0, 0, false, 5 * time.Minute},              // not watched: poll
+		{0, time.Hour, true, time.Hour},             // periodic safety net
+		{time.Minute, time.Hour, true, time.Minute}, // retry sooner than the interval
+		{time.Hour, time.Minute, true, time.Minute}, // interval sooner than the retry
+		{time.Minute, 0, false, time.Minute},        // retry sooner than polling
+	} {
+		if got := s.nextScan(tc.retry, tc.interval, tc.watching); got != tc.want {
+			t.Errorf("nextScan(%v, %v, %v) = %v, want %v", tc.retry, tc.interval, tc.watching, got, tc.want)
+		}
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	b := backoff{min: time.Minute, max: 3 * time.Minute}
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute, 3 * time.Minute} {
+		if got := b.next(); got != want {
+			t.Errorf("next #%d = %v, want %v", i+1, got, want)
+		}
+	}
+	b.reset()
+	if got := b.next(); got != time.Minute {
+		t.Errorf("after reset: %v", got)
+	}
 }

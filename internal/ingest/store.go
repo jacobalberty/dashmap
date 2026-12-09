@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,9 +31,11 @@ func (k knownSegment) matches(s segment) bool {
 }
 
 // extracted reports whether SEI was extracted from this file with the current
-// extractor at rateHz.
+// extractor at rateHz. The rate is stored as REAL, so it is compared at
+// float32 precision: widening the stored value back to float64 does not give
+// rates like 0.1 back exactly.
 func (k knownSegment) extracted(rateHz float64) bool {
-	return k.seiVersion >= sei.ExtractorVersion && float64(k.seiRateHz) == rateHz
+	return k.seiVersion >= sei.ExtractorVersion && k.seiRateHz == float32(rateHz)
 }
 
 // loadSegments returns every segment recorded for the car, keyed by rel_path.
@@ -79,6 +82,46 @@ func upsertCar(ctx context.Context, pool *pgxpool.Pool, key, displayName, hwGen 
 }
 
 // markScanStarted records the start of an ingest scan for a car.
+// ingestLockNamespace is the first key of the per-car advisory lock, so it
+// cannot collide with other users of advisory locks in the same database.
+const ingestLockNamespace int32 = 0x64617368 // "dash"
+
+// lockCar takes the per-car ingest lock on a dedicated connection and holds it
+// until release is called (or the connection drops). The worker keeps its
+// scan state in memory on the assumption that it is the only writer for the
+// car; a second worker for the same car waits here instead of ingesting
+// alongside it with a stale cache.
+func lockCar(ctx context.Context, pool *pgxpool.Pool, carID int64) (release func(), err error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := int32(carID) //nolint:gosec // G115: car ids are small; a wrapped key only risks a shared lock
+	var got bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1, $2)`, ingestLockNamespace, key).Scan(&got); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	if !got {
+		slog.Warn("ingest: another worker holds this car's ingest lock; waiting for it", "car_id", carID)
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, $2)`, ingestLockNamespace, key); err != nil {
+			conn.Release()
+			return nil, err
+		}
+		slog.Info("ingest: acquired the car's ingest lock", "car_id", carID)
+	}
+	return func() {
+		// Unlock on a fresh context: ctx is usually already cancelled here.
+		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1, $2)`, ingestLockNamespace, key); err != nil {
+			// Closing the connection releases the lock instead.
+			_ = conn.Conn().Close(uctx)
+		}
+		conn.Release()
+	}, nil
+}
+
 func markScanStarted(ctx context.Context, pool *pgxpool.Pool, carID int64) error {
 	_, err := pool.Exec(ctx, `
 		INSERT INTO ingest_state (car_id, last_scan_started_at, updated_at)
@@ -120,6 +163,55 @@ func markScanCompleted(ctx context.Context, pool *pgxpool.Pool, carID int64, c s
 	)
 	return err
 }
+
+// pruneMissing deletes the car's segments at paths (files no longer on disk),
+// then clips left with no segments, then events whose folder is not in
+// keepFolders and that have no clips left. Track points go with their segments
+// (ON DELETE CASCADE). It returns what it deleted, including the folders of the
+// deleted events.
+func pruneMissing(ctx context.Context, pool *pgxpool.Pool, carID int64, paths, keepFolders []string) (n pruneCounts, folders []string, err error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return n, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM segments s USING clips c
+		WHERE s.clip_id = c.id AND c.car_id = $1 AND s.rel_path = ANY($2)`,
+		carID, paths)
+	if err != nil {
+		return n, nil, err
+	}
+	n.segments = tag.RowsAffected()
+
+	tag, err = tx.Exec(ctx, `
+		DELETE FROM clips c
+		WHERE c.car_id = $1 AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.clip_id = c.id)`,
+		carID)
+	if err != nil {
+		return n, nil, err
+	}
+	n.clips = tag.RowsAffected()
+
+	rows, err := tx.Query(ctx, `
+		DELETE FROM events e
+		WHERE e.car_id = $1 AND e.folder_rel_path <> ALL($2)
+		  AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.event_id = e.id)
+		RETURNING e.folder_rel_path`,
+		carID, keepFolders)
+	if err != nil {
+		return n, nil, err
+	}
+	folders, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return n, nil, err
+	}
+	n.events = int64(len(folders))
+	return n, folders, tx.Commit(ctx)
+}
+
+type pruneCounts struct{ segments, clips, events int64 }
 
 // updateCarHW updates only the hw_generation when it has changed.
 func updateCarHW(ctx context.Context, pool *pgxpool.Pool, carID int64, hwGen string) error {
@@ -296,10 +388,12 @@ func updateClipDerived(ctx context.Context, tx pgx.Tx, clipID int64, lat, lon *f
 	return err
 }
 
-// replaceTrackPoints deletes all track_points for a segment and batch-inserts
-// the new ones using pgx CopyFrom.
+// replaceTrackPoints replaces a clip's track with rows (from segment segID)
+// using pgx CopyFrom. A clip's track comes from one representative file, but
+// which file that is can change (the back camera can land before the front
+// one), so every point of the clip is deleted, not just segID's.
 func replaceTrackPoints(ctx context.Context, tx pgx.Tx, carID, clipID, segID int64, rows []trackPointRow) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM track_points WHERE segment_id = $1`, segID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM track_points WHERE clip_id = $1`, clipID); err != nil {
 		return err
 	}
 	if len(rows) == 0 {
@@ -326,24 +420,4 @@ func replaceTrackPoints(ctx context.Context, tx pgx.Tx, carID, clipID, segID int
 	})
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"track_points"}, cols, source)
 	return err
-}
-
-// trackPointRow holds one downsampled SEI sample ready for DB insertion.
-type trackPointRow struct {
-	ts                  time.Time
-	lat                 float64
-	lon                 float64
-	speedMPS            float32
-	headingDeg          float64
-	gear                int16
-	autopilot           int16
-	blinkerLeft         bool
-	blinkerRight        bool
-	brakeApplied        bool
-	acceleratorPedalPos float32
-	steeringWheelAngle  float32
-	accelX              float64
-	accelY              float64
-	accelZ              float64
-	seiVersion          int32
 }

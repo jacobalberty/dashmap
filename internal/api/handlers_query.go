@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/query"
@@ -21,8 +21,8 @@ type Querier interface {
 	ListCars(ctx context.Context) ([]query.Car, error)
 	Calendar(ctx context.Context, carID int64, from, to time.Time, tz string) ([]query.CalendarDay, error)
 	ListClips(ctx context.Context, carID int64, from, to time.Time, kinds []string, limit, offset int) ([]query.ClipListItem, bool, error)
-	ClipMarkers(ctx context.Context, carID int64, from, to time.Time, max int) ([]query.ClipMarker, bool, error)
-	Track(ctx context.Context, carID int64, from, to time.Time) ([]query.TrackPoint, error)
+	ClipMarkers(ctx context.Context, carID int64, from, to time.Time, maxMarkers int) ([]query.ClipMarker, bool, error)
+	Track(ctx context.Context, carID int64, from, to time.Time, maxRows int) ([]query.TrackPoint, bool, error)
 	ClipDetail(ctx context.Context, clipID int64) (*query.ClipDetail, error)
 	ClipTrack(ctx context.Context, clipID int64) ([]query.ClipTrackPoint, error)
 	SegmentRelPath(ctx context.Context, segmentID int64) (string, error)
@@ -31,7 +31,9 @@ type Querier interface {
 	Status(ctx context.Context, carID int64, key string, liveWindow time.Duration) (*query.Status, error)
 }
 
-var validKinds = map[string]bool{"recent": true, "saved": true, "sentry": true}
+// sqlstateInvalidParameterValue is what Postgres returns for an unknown time
+// zone name.
+const sqlstateInvalidParameterValue = "22023"
 
 // resolveCar resolves the ?car= key (defaulting to the configured car) to a
 // car id. On failure it writes the response and returns ok=false.
@@ -41,12 +43,12 @@ func (s *Server) resolveCar(w http.ResponseWriter, r *http.Request) (carID int64
 		key = s.deps.Cfg.CarKey
 	}
 	id, err := s.deps.Querier.CarIDByKey(r.Context(), key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, codeCarNotFound, "unknown car "+strconv.Quote(key))
+		return 0, key, false
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeCarNotFound, "unknown car "+strconv.Quote(key))
-		} else {
-			writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
-		}
+		writeQueryErr(w, err, "")
 		return 0, key, false
 	}
 	return id, key, true
@@ -78,15 +80,22 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// tz is applied by Postgres, whose zone database is not Go's: "Local" loads
+	// in Go but not in Postgres, so it is rejected here, and any zone Postgres
+	// still rejects (SQLSTATE 22023) is a 400 rather than a database error.
 	tz := q.Get("tz")
 	if tz == "" {
 		tz = "UTC"
-	} else if _, err := time.LoadLocation(tz); err != nil {
+	} else if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
 		writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid tz: "+tz)
 		return
 	}
 	days, err := s.deps.Querier.Calendar(r.Context(), carID, from, to, tz)
 	if err != nil {
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == sqlstateInvalidParameterValue {
+			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid tz: "+tz)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}
@@ -98,53 +107,25 @@ func (s *Server) handleClips(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
+	from, to, ok := rangeParam(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	kinds, err := parseKinds(q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
 		return
 	}
-	q := r.URL.Query()
-
-	var kinds []string
-	if k := q.Get("kind"); k != "" {
-		for part := range strings.SplitSeq(k, ",") {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			if !validKinds[part] {
-				writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid kind "+strconv.Quote(part))
-				return
-			}
-			kinds = append(kinds, part)
-		}
-	}
-
-	limit := s.deps.Cfg.ClipsDefaultLimit
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid limit")
-			return
-		}
-		limit = n
-	}
-	if limit > s.deps.Cfg.ClipsMaxLimit {
-		limit = s.deps.Cfg.ClipsMaxLimit
-	}
-	offset := 0
-	if v := q.Get("offset"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			writeErr(w, http.StatusBadRequest, codeBadRequest, "invalid offset")
-			return
-		}
-		offset = n
+	limit, offset, err := parsePage(q, s.deps.Cfg.ClipsDefaultLimit, s.deps.Cfg.ClipsMaxLimit)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+		return
 	}
 
 	clips, hasMore, err := s.deps.Querier.ListClips(r.Context(), carID, from, to, kinds, limit, offset)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "")
 		return
 	}
 	meta := map[string]any{"limit": limit, "offset": offset, "has_more": hasMore}
@@ -156,9 +137,8 @@ func (s *Server) handleClipMarkers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	from, to, ok := rangeParam(w, r)
+	if !ok {
 		return
 	}
 	markers, capped, err := s.deps.Querier.ClipMarkers(r.Context(), carID, from, to, s.deps.Cfg.ClipMarkersMax)
@@ -174,53 +154,51 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	from, to, err := parseRange(r)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	from, to, ok := rangeParam(w, r)
+	if !ok {
 		return
 	}
-	pts, err := s.deps.Querier.Track(r.Context(), carID, from, to)
+	pts, sampled, err := s.deps.Querier.Track(r.Context(), carID, from, to, s.deps.Cfg.TrackMaxRows)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
 		return
 	}
-	runs, returned := buildTrackRuns(pts, s.deps.Cfg.TrackGap, s.deps.Cfg.TrackSimplifyM, s.deps.Cfg.TrackMaxPoints)
+	runs, returned, strided := buildTrackRuns(pts, s.deps.Cfg.TrackGap, s.deps.Cfg.TrackSimplifyM, s.deps.Cfg.TrackMaxPoints)
 	meta := map[string]any{
-		"simplified": returned < len(pts),
-		"runs":       len(runs),
-		"returned":   returned,
-		"total":      len(pts),
+		"simplified": sampled || returned < len(pts),
+		"sampled":    sampled,
+		// thinned: detail was lost to the row or point caps, so a narrower range
+		// would show more. Douglas–Peucker alone (simplified) loses none that is
+		// visible at the configured tolerance.
+		"thinned":  sampled || strided,
+		"runs":     len(runs),
+		"returned": returned,
+		"total":    len(pts),
 	}
 	writeJSON(w, http.StatusOK, runs, meta)
 }
 
 func (s *Server) handleClipDetail(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	id, ok := pathID(w, r, "id")
+	if !ok {
 		return
 	}
 	detail, err := s.deps.Querier.ClipDetail(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, codeNotFound, "clip not found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "clip not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, detail, nil)
 }
 
 func (s *Server) handleClipTrack(w http.ResponseWriter, r *http.Request) {
-	id, err := parseID(r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+	id, ok := pathID(w, r, "id")
+	if !ok {
 		return
 	}
 	pts, err := s.deps.Querier.ClipTrack(r.Context(), id)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, codeInternal, "database error")
+		writeQueryErr(w, err, "clip not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, pts, nil)

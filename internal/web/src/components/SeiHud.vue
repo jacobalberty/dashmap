@@ -48,7 +48,7 @@ const speed = computed(() => {
   align-items: center;
   gap: 10px;
   padding: 5px 14px;
-  background: rgba(10,10,12,0.85);
+  background: rgba(10, 10, 12, 0.85);
   border-top: 1px solid var(--border, #2a2c35);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -63,15 +63,19 @@ const speed = computed(() => {
 }
 
 .hud-chip {
-  background: rgba(255,255,255,0.08);
+  background: rgba(255, 255, 255, 0.08);
   border-radius: 3px;
   padding: 1px 5px;
   color: var(--text-2, #9199a6);
   font-weight: 600;
 }
 
-.hud-chip.blink { color: #fbbf24; }
-.hud-chip.brake { color: #f87171; }
+.hud-chip.blink {
+  color: #fbbf24;
+}
+.hud-chip.brake {
+  color: #f87171;
+}
 
 .hud-item {
   color: var(--text-2, #9199a6);

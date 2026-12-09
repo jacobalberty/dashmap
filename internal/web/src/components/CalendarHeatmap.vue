@@ -24,29 +24,42 @@ const dayMap = computed(() => {
 const monthLabel = computed(() => {
   const ym = store.calendarMonth
   const months = [
-    'January','February','March','April','May','June',
-    'July','August','September','October','November','December',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
   ]
   return `${months[ym.month - 1]} ${ym.year}`
 })
 
-// First-click pending state (before the range is finalised).
-const pending = computed(() => {
-  if (store.rangeFrom && !store.rangeTo) return store.rangeFrom
-  return null
-})
+// First-click pending state (before the range is finalised). While a new range
+// is being picked, the calendar shows only that; the applied range stays
+// loaded in the map and list until the second click.
+const pending = computed(() => store.pendingStart)
+const committed = computed(() =>
+  !pending.value && store.rangeFrom && store.rangeTo
+    ? { from: store.rangeFrom, to: store.rangeTo }
+    : null,
+)
 
 function isRangeStart(d: Temporal.PlainDate): boolean {
-  return !!store.rangeFrom && Temporal.PlainDate.compare(d, store.rangeFrom) === 0
+  return !!committed.value && Temporal.PlainDate.compare(d, committed.value.from) === 0
 }
 
 function isRangeEnd(d: Temporal.PlainDate): boolean {
-  return !!store.rangeTo && Temporal.PlainDate.compare(d, store.rangeTo) === 0
+  return !!committed.value && Temporal.PlainDate.compare(d, committed.value.to) === 0
 }
 
 function isInRange(d: Temporal.PlainDate): boolean {
-  if (!store.rangeFrom || !store.rangeTo) return false
-  return inRange(d, store.rangeFrom, store.rangeTo)
+  return !!committed.value && inRange(d, committed.value.from, committed.value.to)
 }
 
 function isDisabled(d: Temporal.PlainDate): boolean {
@@ -65,11 +78,7 @@ function cellClass(d: Temporal.PlainDate | null): string[] {
   if (isRangeStart(d)) classes.push('range-start')
   if (isRangeEnd(d)) classes.push('range-end')
   if (isDisabled(d)) classes.push('disabled')
-  if (
-    store.rangeFrom &&
-    !store.rangeTo &&
-    Temporal.PlainDate.compare(d, store.rangeFrom) === 0
-  )
+  if (pending.value && Temporal.PlainDate.compare(d, pending.value) === 0)
     classes.push('first-click')
   return classes
 }
@@ -84,15 +93,14 @@ function tooltip(d: Temporal.PlainDate | null): string {
 function onCellClick(d: Temporal.PlainDate | null) {
   if (!d || isDisabled(d)) return
 
-  if (!store.rangeFrom || (store.rangeFrom && store.rangeTo)) {
+  if (!pending.value) {
     // Start a new selection.
-    store.rangeFrom = d
-    store.rangeTo = null
+    store.beginRange(d)
     return
   }
 
   // Second click — complete the range.
-  let from = store.rangeFrom
+  let from = pending.value
   let to = d
   if (Temporal.PlainDate.compare(to, from) < 0) {
     ;[from, to] = [to, from]
@@ -122,7 +130,9 @@ function nextMonth() {
     <div v-if="store.calendarLoading" class="cal-loading">…</div>
 
     <div v-else class="cal-grid">
-      <div v-for="d in ['Mo','Tu','We','Th','Fr','Sa','Su']" :key="d" class="dow-header">{{ d }}</div>
+      <div v-for="d in ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']" :key="d" class="dow-header">
+        {{ d }}
+      </div>
       <div
         v-for="(cell, i) in grid"
         :key="i"
@@ -141,8 +151,8 @@ function nextMonth() {
       <span class="leg-item"><span class="leg-swatch density-low" />low</span>
       <span class="leg-item"><span class="leg-swatch density-mid" />mid</span>
       <span class="leg-item"><span class="leg-swatch density-high" />high</span>
-      <span v-if="!store.rangeFrom" class="leg-hint">click a start day</span>
-      <span v-else-if="!store.rangeTo" class="leg-hint">click an end day (max {{ MAX_RANGE_DAYS }}d)</span>
+      <span v-if="pending" class="leg-hint">click an end day (max {{ MAX_RANGE_DAYS }}d)</span>
+      <span v-else-if="!store.rangeFrom" class="leg-hint">click a start day</span>
     </div>
   </div>
 </template>
@@ -176,9 +186,16 @@ function nextMonth() {
   border-radius: 4px;
   line-height: 1;
 }
-.nav-btn:hover { background: var(--bg-hover); color: var(--text-1); }
+.nav-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
 
-.cal-loading { text-align: center; color: var(--text-3); padding: 20px; }
+.cal-loading {
+  text-align: center;
+  color: var(--text-3);
+  padding: 20px;
+}
 
 .cal-grid {
   display: grid;
@@ -208,19 +225,43 @@ function nextMonth() {
   user-select: none;
 }
 
-.cell.empty { cursor: default; }
-.cell.disabled { opacity: 0.25; cursor: not-allowed; }
-.cell:not(.empty):not(.disabled):hover { background: var(--bg-hover); color: var(--text-1); }
+.cell.empty {
+  cursor: default;
+}
+.cell.disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+.cell:not(.empty):not(.disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
 
 /* Density shading */
-.density-none { color: var(--text-3); }
-.density-low  { color: var(--text-2); background: rgba(79,142,247,0.08); }
-.density-mid  { color: var(--text-1); background: rgba(79,142,247,0.18); }
-.density-high { color: var(--text-1); background: rgba(79,142,247,0.32); font-weight: 600; }
+.density-none {
+  color: var(--text-3);
+}
+.density-low {
+  color: var(--text-2);
+  background: rgba(79, 142, 247, 0.08);
+}
+.density-mid {
+  color: var(--text-1);
+  background: rgba(79, 142, 247, 0.18);
+}
+.density-high {
+  color: var(--text-1);
+  background: rgba(79, 142, 247, 0.32);
+  font-weight: 600;
+}
 
 /* Range highlight */
-.in-range { background: var(--accent-muted); color: var(--text-1); }
-.range-start, .range-end {
+.in-range {
+  background: var(--accent-muted);
+  color: var(--text-1);
+}
+.range-start,
+.range-end {
   background: var(--accent) !important;
   color: #fff !important;
   font-weight: 600;
@@ -240,7 +281,11 @@ function nextMonth() {
   color: var(--text-3);
 }
 
-.leg-item { display: flex; align-items: center; gap: 4px; }
+.leg-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
 
 .leg-swatch {
   display: inline-block;
@@ -249,5 +294,8 @@ function nextMonth() {
   border-radius: 2px;
 }
 
-.leg-hint { margin-left: auto; font-style: italic; }
+.leg-hint {
+  margin-left: auto;
+  font-style: italic;
+}
 </style>

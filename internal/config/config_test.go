@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,7 +11,7 @@ func TestLoadDefaults(t *testing.T) {
 	// Clear relevant env vars so defaults apply.
 	for _, k := range []string{
 		"HTTP_ADDR", "DATABASE_URL", "VIDEO_ROOT", "DEFAULT_FPS", "SCAN_INTERVAL", "WATCH", "WATCH_DEBOUNCE", "LOG_LEVEL", "LOG_FORMAT", "AUTO_MIGRATE",
-		"ZIP_COMPRESSION", "TRACK_GAP", "TRACK_SIMPLIFY_M", "TRACK_MAX_POINTS", "CLIP_MARKERS_MAX", "CLIPS_DEFAULT_LIMIT", "CLIPS_MAX_LIMIT",
+		"ZIP_COMPRESSION", "TRACK_GAP", "TRACK_SIMPLIFY_M", "TRACK_MAX_POINTS", "TRACK_MAX_ROWS", "CLIP_MARKERS_MAX", "CLIPS_DEFAULT_LIMIT", "CLIPS_MAX_LIMIT",
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -55,6 +56,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.TrackMaxPoints != 10000 {
 		t.Errorf("TrackMaxPoints = %d, want 10000", c.TrackMaxPoints)
+	}
+	if c.TrackMaxRows != 250000 {
+		t.Errorf("TrackMaxRows = %d, want 250000", c.TrackMaxRows)
 	}
 	if c.ClipMarkersMax != 10000 {
 		t.Errorf("ClipMarkersMax = %d, want 10000", c.ClipMarkersMax)
@@ -152,5 +156,57 @@ func TestLoadEnvOverride(t *testing.T) {
 	}
 	if c.LogFormat != "text" {
 		t.Errorf("LogFormat = %q, want text", c.LogFormat)
+	}
+}
+
+func TestLoadRejectsBadValues(t *testing.T) {
+	for _, tc := range []struct{ key, val, want string }{
+		{"AUTO_MIGRATE", "flase", "AUTO_MIGRATE"},
+		{"WATCH", "nope", "WATCH"},
+		{"DEFAULT_FPS", "0", "DEFAULT_FPS"},
+		{"SEI_SAMPLE_RATE", "0", "SEI_SAMPLE_RATE"},
+		{"INGEST_CONCURRENCY", "0", "INGEST_CONCURRENCY"},
+		{"TRACK_SIMPLIFY_M", "-1", "TRACK_SIMPLIFY_M"},
+		{"CLIPS_DEFAULT_LIMIT", "5000", "CLIPS_DEFAULT_LIMIT"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, tc.val)
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("%s=%s: Load() succeeded", tc.key, tc.val)
+			}
+			if msg := err.Error(); !strings.Contains(msg, tc.want) || strings.Contains(msg, "%!") {
+				t.Errorf("%s=%s: error %q", tc.key, tc.val, msg)
+			}
+		})
+	}
+}
+
+func TestLoadPruneSettings(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.PruneMissing || c.PruneMaxFraction != 0.5 {
+		t.Errorf("defaults: PruneMissing=%v PruneMaxFraction=%v", c.PruneMissing, c.PruneMaxFraction)
+	}
+	for _, v := range []string{"0", "1.5", "x"} {
+		t.Setenv("PRUNE_MAX_FRACTION", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("PRUNE_MAX_FRACTION=%s accepted", v)
+		}
+	}
+}
+
+func TestRequire(t *testing.T) {
+	c := &Config{DatabaseURL: "postgres://x"}
+	if err := c.Require("DATABASE_URL"); err != nil {
+		t.Errorf("Require(DATABASE_URL) = %v", err)
+	}
+	if err := c.Require("DATABASE_URL", "VIDEO_ROOT"); err == nil || !strings.Contains(err.Error(), "VIDEO_ROOT") {
+		t.Errorf("Require(VIDEO_ROOT) = %v, want it named", err)
+	}
+	if err := c.Require("NOPE"); err == nil {
+		t.Error("Require of an unknown setting succeeded")
 	}
 }

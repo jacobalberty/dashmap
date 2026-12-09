@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 //go:embed all:migrations
@@ -39,8 +40,16 @@ func Migrate(ctx context.Context, dsn string) error {
 	if err != nil {
 		return err
 	}
+	// Two serve replicas starting together with AUTO_MIGRATE would otherwise
+	// apply the same migration concurrently; the session locker holds a
+	// Postgres advisory lock for the duration of the run.
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return err
+	}
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, sub,
 		goose.WithTableName("goose_db_version"),
+		goose.WithSessionLocker(locker),
 	)
 	if err != nil {
 		return err

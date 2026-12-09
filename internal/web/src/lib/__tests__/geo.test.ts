@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, computeBounds, spiderGeoJSON } from '../geo'
+import {
+  runsToGeoJSON,
+  runEndpointsGeoJSON,
+  markersToGeoJSON,
+  computeBounds,
+  spiderGeoJSON,
+} from '../geo'
 import type { TrackPoint, ClipMarker } from '@/types'
 
 const mkPt = (lat: number, lon: number, ts = '2026-05-01T12:00:00Z'): TrackPoint => ({

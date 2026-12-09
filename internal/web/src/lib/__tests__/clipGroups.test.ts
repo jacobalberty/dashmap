@@ -41,8 +41,20 @@ describe('groupClips', () => {
 
   it('keeps standalone clips (event_id null) as individual entries', () => {
     const clips = [
-      mkClip({ id: 2, clip_ts: '2026-04-18T10:02:00Z', event_id: null, kind: 'recent', reason: null }),
-      mkClip({ id: 1, clip_ts: '2026-04-18T10:01:00Z', event_id: null, kind: 'recent', reason: null }),
+      mkClip({
+        id: 2,
+        clip_ts: '2026-04-18T10:02:00Z',
+        event_id: null,
+        kind: 'recent',
+        reason: null,
+      }),
+      mkClip({
+        id: 1,
+        clip_ts: '2026-04-18T10:01:00Z',
+        event_id: null,
+        kind: 'recent',
+        reason: null,
+      }),
     ]
     const groups = groupClips(clips, 'UTC')
     expect(groups[0].entries).toHaveLength(2)
@@ -71,8 +83,20 @@ describe('groupClips', () => {
 
   it('splits clips across separate local dates', () => {
     const clips = [
-      mkClip({ id: 2, clip_ts: '2026-04-19T00:30:00Z', event_id: null, kind: 'recent', reason: null }),
-      mkClip({ id: 1, clip_ts: '2026-04-18T23:30:00Z', event_id: null, kind: 'recent', reason: null }),
+      mkClip({
+        id: 2,
+        clip_ts: '2026-04-19T00:30:00Z',
+        event_id: null,
+        kind: 'recent',
+        reason: null,
+      }),
+      mkClip({
+        id: 1,
+        clip_ts: '2026-04-18T23:30:00Z',
+        event_id: null,
+        kind: 'recent',
+        reason: null,
+      }),
     ]
     const groups = groupClips(clips, 'UTC')
     expect(groups).toHaveLength(2)
@@ -82,7 +106,13 @@ describe('groupClips', () => {
 
   it('interleaves standalone clips and events in received order', () => {
     const clips = [
-      mkClip({ id: 30, clip_ts: '2026-04-18T18:00:00Z', event_id: null, kind: 'recent', reason: null }),
+      mkClip({
+        id: 30,
+        clip_ts: '2026-04-18T18:00:00Z',
+        event_id: null,
+        kind: 'recent',
+        reason: null,
+      }),
       mkClip({ id: 21, clip_ts: '2026-04-18T17:05:00Z', event_id: 100 }),
       mkClip({ id: 20, clip_ts: '2026-04-18T17:04:00Z', event_id: 100 }),
     ]

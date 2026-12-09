@@ -1,16 +1,32 @@
 <script setup lang="ts">
-import { onMounted, computed } from 'vue'
+import { onMounted, onUnmounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
 
 const store = useBrowseStore()
 const router = useRouter()
 
+// Live status refreshes every minute while the tab is visible, and right away
+// when it becomes visible again.
+const STATUS_POLL_MS = 60_000
+let statusTimer: ReturnType<typeof setInterval> | undefined
+
+function onVisibility() {
+  if (document.visibilityState === 'visible') store.loadStatus()
+}
+
 onMounted(async () => {
   await store.loadCars()
   store.loadStatus()
-  // Refresh live status every 60s.
-  setInterval(() => store.loadStatus(), 60_000)
+  statusTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') store.loadStatus()
+  }, STATUS_POLL_MS)
+  document.addEventListener('visibilitychange', onVisibility)
+})
+
+onUnmounted(() => {
+  clearInterval(statusTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
 })
 
 const carLabel = computed(() => {
@@ -21,9 +37,9 @@ const carLabel = computed(() => {
 function onCarChange(e: Event) {
   const key = (e.target as HTMLSelectElement).value
   store.setCar(key)
-  // Sync URL
+  // Sync URL without adding a history entry (the browse view does the same).
   const q = { ...router.currentRoute.value.query, car: key }
-  router.push({ query: q })
+  router.replace({ query: q })
 }
 </script>
 
@@ -42,7 +58,11 @@ function onCarChange(e: Event) {
         </div>
         <div v-else-if="carLabel" class="car-label">{{ carLabel }}</div>
 
-        <div class="live-dot" :class="{ live: store.isLive }" :title="store.isLive ? 'Live — ingest worker running' : 'Ingest worker not running'">
+        <div
+          class="live-dot"
+          :class="{ live: store.isLive }"
+          :title="store.isLive ? 'Live — ingest worker running' : 'Ingest worker not running'"
+        >
           <span class="dot" />
           <span class="live-text">{{ store.isLive ? 'Live' : 'Stale' }}</span>
         </div>
@@ -54,7 +74,13 @@ function onCarChange(e: Event) {
 </template>
 
 <style>
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
 :root {
   --sidebar-w: 340px;
@@ -64,12 +90,12 @@ function onCarChange(e: Event) {
   --bg-surface: #1a1c23;
   --bg-hover: #20222b;
   --bg-selected: #1b2a45;
-  --border: rgba(255,255,255,0.07);
+  --border: rgba(255, 255, 255, 0.07);
   --text-1: #e2e4ea;
   --text-2: #9199a6;
   --text-3: #555d6a;
   --accent: #4f8ef7;
-  --accent-muted: rgba(79,142,247,0.14);
+  --accent-muted: rgba(79, 142, 247, 0.14);
   --kind-sentry: #f59e0b;
   --kind-saved: #60a5fa;
   --kind-recent: #94a3b8;
@@ -79,7 +105,9 @@ function onCarChange(e: Event) {
   color: var(--text-1);
 }
 
-html, body, #app {
+html,
+body,
+#app {
   height: 100%;
   background: var(--bg-app);
   overflow: hidden;
@@ -153,10 +181,12 @@ html, body, #app {
 
 .live-dot.live .dot {
   background: #34d399;
-  box-shadow: 0 0 0 3px rgba(52,211,153,0.2);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
 }
 
-.live-dot.live .live-text { color: #34d399; }
+.live-dot.live .live-text {
+  color: #34d399;
+}
 
 .app-content {
   flex: 1;

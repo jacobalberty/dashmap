@@ -1,9 +1,12 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -64,4 +67,61 @@ func parseID(s string) (int64, error) {
 		return 0, fmt.Errorf("invalid id %q", s)
 	}
 	return id, nil
+}
+
+// pathID reads a positive int64 path value. On failure it writes a 400 and
+// returns ok=false.
+func pathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
+	id, err := parseID(r.PathValue(name))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+		return 0, false
+	}
+	return id, true
+}
+
+// rangeParam reads the required from/to range (see parseRange). On failure it
+// writes a 400 and returns ok=false.
+func rangeParam(w http.ResponseWriter, r *http.Request) (from, to time.Time, ok bool) {
+	from, to, err := parseRange(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, codeBadRequest, err.Error())
+		return time.Time{}, time.Time{}, false
+	}
+	return from, to, true
+}
+
+var validKinds = map[string]bool{"recent": true, "saved": true, "sentry": true}
+
+// parseKinds parses a comma-separated ?kind= filter. Empty means all kinds.
+func parseKinds(q url.Values) ([]string, error) {
+	var kinds []string
+	for part := range strings.SplitSeq(q.Get("kind"), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if !validKinds[part] {
+			return nil, fmt.Errorf("invalid kind %q", part)
+		}
+		kinds = append(kinds, part)
+	}
+	return kinds, nil
+}
+
+// parsePage parses ?limit= (default def, capped at maxLimit) and ?offset=.
+func parsePage(q url.Values, def, maxLimit int) (limit, offset int, err error) {
+	limit = def
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
+			return 0, 0, errors.New("invalid limit")
+		}
+	}
+	limit = min(limit, maxLimit)
+	if v := q.Get("offset"); v != "" {
+		if offset, err = strconv.Atoi(v); err != nil || offset < 0 {
+			return 0, 0, errors.New("invalid offset")
+		}
+	}
+	return limit, offset, nil
 }

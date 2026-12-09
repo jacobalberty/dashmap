@@ -2,24 +2,51 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/jacobalberty/dashmap/internal/config"
 )
 
 // version is stamped at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
-// runHealthcheck probes the local /livez endpoint and exits non-zero on failure.
-// The distroless runtime image has no shell, wget or curl, so container
-// healthchecks run this subcommand instead.
+// runHealthcheck exits non-zero if this container's process is unhealthy. The
+// distroless runtime image has no shell, wget or curl, so container
+// healthchecks run this subcommand instead. The image's HEALTHCHECK is shared
+// by serve and worker: a worker (which serves no HTTP) leaves a heartbeat
+// file, so if one exists its age is checked; otherwise /livez is probed.
 func runHealthcheck() {
-	if err := probeLivez(os.Getenv("HTTP_ADDR")); err != nil {
+	err := checkWorkerHeartbeat(config.WorkerHeartbeatFile(), time.Now())
+	if errors.Is(err, fs.ErrNotExist) {
+		err = probeLivez(os.Getenv("HTTP_ADDR"))
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// workerStaleAfter is how old the worker's heartbeat file may get: a few
+// missed heartbeats, as the API allows before reporting the worker stale.
+const workerStaleAfter = 3 * config.WorkerHeartbeat
+
+// checkWorkerHeartbeat returns an error wrapping fs.ErrNotExist if there is no
+// heartbeat file (not a worker), or an error if it is too old.
+func checkWorkerHeartbeat(path string, now time.Time) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if age := now.Sub(fi.ModTime()); age > workerStaleAfter {
+		return fmt.Errorf("worker heartbeat is %s old", age.Round(time.Second))
+	}
+	return nil
 }
 
 func probeLivez(addr string) error {

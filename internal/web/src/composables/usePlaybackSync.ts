@@ -1,4 +1,5 @@
 import { ref, onUnmounted } from 'vue'
+import { shouldResync } from '@/lib/playback'
 
 // requestVideoFrameCallback is in the DOM lib since TypeScript 4.9 but the
 // @vue/tsconfig dom preset may not expose it; augment here to be safe.
@@ -22,6 +23,10 @@ interface RVFCVideo extends HTMLVideoElement {
 function hasRVFC(v: HTMLVideoElement): v is RVFCVideo {
   return 'requestVideoFrameCallback' in v
 }
+
+// HTMLMediaElement.HAVE_METADATA, spelled out so the composable also runs
+// where the DOM globals don't exist (unit tests in node).
+const HAVE_METADATA = 1
 
 // ── composable ────────────────────────────────────────────────────────────────
 
@@ -55,7 +60,7 @@ export function usePlaybackSync() {
     for (let i = 1; i < videos.length; i++) {
       const v = videos[i]
       if (!v) continue
-      if (Math.abs(v.currentTime - masterT) > 0.1) {
+      if (shouldResync(masterT, v.currentTime)) {
         v.currentTime = masterT
       }
     }
@@ -199,29 +204,90 @@ export function usePlaybackSync() {
 
   // ── registration ────────────────────────────────────────────────────────────
 
+  // The last real element registered at each index. Vue calls a function ref
+  // with null and then the same element again on every re-render, so a null
+  // does not mean the element is gone; only a different element replacing it
+  // (or the old one leaving the DOM) does.
+  const lastEl: (HTMLVideoElement | null)[] = []
+  let masterEl: HTMLVideoElement | null = null
+  let playWhenLoaded = false
+
+  const onMasterMetadata = () => {
+    duration.value = masterEl?.duration || 0
+    if (playWhenLoaded) {
+      playWhenLoaded = false
+      play()
+    }
+  }
+  const onMasterEnded = () => {
+    playing.value = false
+    stopLoop()
+    for (const v of videos) v?.pause()
+  }
+  const onMasterSeeked = () => {
+    // During a scrub session we drive currentTime + slaves directly; ignore
+    // the per-frame seek events so they don't fight the scrub target.
+    if (scrubbing.value || !masterEl) return
+    currentTime.value = masterEl.currentTime
+    syncSlaves(masterEl.currentTime)
+  }
+  // While the master buffers, hold the other cameras so they don't run ahead.
+  const onMasterWaiting = () => {
+    if (!playing.value) return
+    for (let i = 1; i < videos.length; i++) videos[i]?.pause()
+  }
+  const onMasterPlaying = () => {
+    if (!playing.value) return
+    for (let i = 1; i < videos.length; i++) videos[i]?.play().catch(() => {})
+  }
+  const masterListeners: [string, () => void][] = [
+    ['loadedmetadata', onMasterMetadata],
+    ['ended', onMasterEnded],
+    ['seeked', onMasterSeeked],
+    ['waiting', onMasterWaiting],
+    ['playing', onMasterPlaying],
+  ]
+
+  function setMaster(el: HTMLVideoElement | null) {
+    if (el === masterEl) return
+    for (const [ev, fn] of masterListeners) masterEl?.removeEventListener(ev, fn)
+    masterEl = el
+    for (const [ev, fn] of masterListeners) el?.addEventListener(ev, fn)
+    if (el && el.readyState >= HAVE_METADATA) onMasterMetadata()
+  }
+
+  // Stops a video that has left the page from buffering in the background.
+  function release(el: HTMLVideoElement) {
+    if (el.isConnected) return
+    el.pause()
+    el.removeAttribute('src')
+    el.load()
+  }
+
   function registerVideo(index: number, el: HTMLVideoElement | null) {
     videos[index] = el
-    if (el && index === 0) {
-      el.addEventListener('loadedmetadata', () => {
-        duration.value = el.duration || 0
-      })
-      el.addEventListener('ended', () => {
-        playing.value = false
-        stopLoop()
-      })
-      el.addEventListener('seeked', () => {
-        // During a scrub session we drive currentTime + slaves directly; ignore
-        // the per-frame seek events so they don't fight the scrub target.
-        if (scrubbing.value) return
-        currentTime.value = el.currentTime
-        syncSlaves(el.currentTime)
-      })
-      // Restart the loop on the new master element if playback was active.
-      if (playing.value) startLoop()
+    if (!el) return
+    const prev = lastEl[index]
+    lastEl[index] = el
+    if (index === 0) setMaster(el)
+    if (prev === el) return // the same element re-registered on a re-render
+
+    if (prev) release(prev)
+    // A newly mounted element (e.g. after a focus change) starts at 0 and
+    // paused; bring it in line with the others.
+    el.playbackRate = rate.value
+    if (currentTime.value > 0) el.currentTime = currentTime.value
+    if (playing.value) {
+      el.play().catch(() => {})
+      if (index === 0) startLoop() // the loop runs on the master element
     }
-    if (el && rate.value !== 1) {
-      el.playbackRate = rate.value
-    }
+  }
+
+  // Starts playback once the master video has loaded its metadata (or now, if
+  // it already has). Used to autoplay the next clip.
+  function playWhenReady() {
+    if (masterEl && masterEl.readyState >= HAVE_METADATA) play()
+    else playWhenLoaded = true
   }
 
   function getVideo(index: number): HTMLVideoElement | null {
@@ -236,18 +302,23 @@ export function usePlaybackSync() {
     }
     scrubbing.value = false
     scrubWasPlaying = false
+    playWhenLoaded = false
+    setMaster(null)
     videos.length = 0
+    lastEl.length = 0
     currentTime.value = 0
     duration.value = 0
   }
 
   onUnmounted(() => {
     stopLoop()
+    setMaster(null)
   })
 
   return {
     registerVideo,
     getVideo,
+    playWhenReady,
     reset,
     playing,
     currentTime,

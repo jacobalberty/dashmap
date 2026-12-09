@@ -90,8 +90,8 @@ export interface ClipTrackPoint {
   lon: number
   speed_mps: number | null
   heading_deg: number | null
-  gear: number | null        // 0=P 1=D 2=R 3=N
-  autopilot: number | null   // 0=none 1=FSD 2=Autosteer 3=TACC
+  gear: number | null // 0=P 1=D 2=R 3=N
+  autopilot: number | null // 0=none 1=FSD 2=Autosteer 3=TACC
   blinker_left: boolean | null
   blinker_right: boolean | null
   brake_applied: boolean | null
@@ -105,6 +105,9 @@ export interface ClipTrackPoint {
 
 export interface TrackMeta {
   simplified: boolean
+  /** Points were dropped by the server's caps; a narrower range shows more. */
+  thinned: boolean
+  sampled: boolean
   runs: number
   returned: number
   total: number

@@ -1,7 +1,9 @@
 package ingest
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,7 +107,15 @@ func readSegments(dirAbs, videoRoot string) ([]segment, map[string]bool, error) 
 		if err != nil {
 			rel = abs
 		}
+		// DirEntry.Info is an lstat: for a symlinked file it describes the
+		// link, so a change to the target would never be noticed.
 		fi, err := e.Info()
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			fi, err = os.Stat(abs)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed since the directory was listed
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("stat %s: %w", e.Name(), err)
 		}
@@ -151,16 +161,17 @@ func hwGeneration(cameras map[string]bool) string {
 	return "unknown"
 }
 
-// preferredCamera returns the best camera to use for SEI extraction.
-// Prefers "front"; falls back to alphabetical order among present cameras.
+// preferredCamera returns the camera whose file is a clip's representative:
+// the highest-ranked present camera per CameraPriority (front, then back, ...),
+// with unknown cameras last in alphabetical order. It used to take whichever
+// file ReadDir listed first after front, contrary to CameraPriority's doc.
 func preferredCamera(segs []segment) string {
+	best := ""
 	for _, s := range segs {
-		if s.camera == "front" {
-			return "front"
+		if best == "" || CameraRank(s.camera) < CameraRank(best) ||
+			(CameraRank(s.camera) == CameraRank(best) && s.camera < best) {
+			best = s.camera
 		}
 	}
-	if len(segs) > 0 {
-		return segs[0].camera
-	}
-	return ""
+	return best
 }

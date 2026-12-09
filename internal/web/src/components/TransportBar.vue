@@ -78,7 +78,9 @@ const RATES = [0.5, 1, 1.5, 2, 4]
 
     <button class="ctrl-btn" @click="$emit('fullscreen')" title="Fullscreen all">⛶</button>
 
-    <a :href="downloadUrl" download class="ctrl-btn dl-link" title="Download all cameras (zip)">⬇</a>
+    <a :href="downloadUrl" download class="ctrl-btn dl-link" title="Download all cameras (zip)"
+      >⬇</a
+    >
   </div>
 </template>
 
@@ -104,7 +106,10 @@ const RATES = [0.5, 1, 1.5, 2, 4]
   line-height: 1;
   flex-shrink: 0;
 }
-.ctrl-btn:hover { color: var(--text-1, #e2e4ea); background: var(--bg-hover, rgba(255,255,255,0.06)); }
+.ctrl-btn:hover {
+  color: var(--text-1, #e2e4ea);
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
 
 .dl-link {
   text-decoration: none;
@@ -137,5 +142,7 @@ const RATES = [0.5, 1, 1.5, 2, 4]
   cursor: pointer;
   flex-shrink: 0;
 }
-.rate-select:hover { color: var(--text-1, #e2e4ea); }
+.rate-select:hover {
+  color: var(--text-1, #e2e4ea);
+}
 </style>

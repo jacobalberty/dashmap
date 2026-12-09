@@ -115,8 +115,10 @@ func (r *Resolver) ZipClip(w http.ResponseWriter, archiveName string, entries []
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", archiveName))
 	started = true
 
+	// On failure the archive is deliberately left without its central
+	// directory: a truncated zip fails to open, whereas closing it would give
+	// the client an archive that looks complete but has a corrupt entry.
 	zw := zip.NewWriter(w)
-	defer func() { _ = zw.Close() }()
 	for _, of := range files {
 		hdr := &zip.FileHeader{Name: of.name, Method: method, Modified: of.fi.ModTime()}
 		fw, createErr := zw.CreateHeader(hdr)
@@ -127,5 +129,5 @@ func (r *Resolver) ZipClip(w http.ResponseWriter, archiveName string, entries []
 			return started, copyErr
 		}
 	}
-	return started, nil
+	return started, zw.Close()
 }

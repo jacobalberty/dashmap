@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jacobalberty/dashmap/internal/pb"
+	"github.com/jacobalberty/dashmap/internal/sei"
 )
 
 // ---------------------------------------------------------------------------
@@ -16,8 +19,8 @@ import (
 
 func TestParseSegment_Valid(t *testing.T) {
 	cases := []struct {
-		name   string
-		wantTs string
+		name    string
+		wantTs  string
 		wantCam string
 	}{
 		{"2026-05-29_09-49-34-front.mp4", "2026-05-29T09:49:34Z", "front"},
@@ -294,22 +297,22 @@ func TestDownsample_Empty(t *testing.T) {
 func TestDownsample_FieldMapping(t *testing.T) {
 	clipTS := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	m := &pb.SeiMetadata{
-		FrameSeqNo:              0,
-		LatitudeDeg:             30.41,
-		LongitudeDeg:            -91.09,
-		VehicleSpeedMps:         11.16,
-		HeadingDeg:              21.5,
-		GearState:               pb.SeiMetadata_GEAR_DRIVE,
-		AutopilotState:          pb.SeiMetadata_TACC,
-		BlinkerOnLeft:           true,
-		BlinkerOnRight:          false,
-		BrakeApplied:            false,
+		FrameSeqNo:               0,
+		LatitudeDeg:              30.41,
+		LongitudeDeg:             -91.09,
+		VehicleSpeedMps:          11.16,
+		HeadingDeg:               21.5,
+		GearState:                pb.SeiMetadata_GEAR_DRIVE,
+		AutopilotState:           pb.SeiMetadata_TACC,
+		BlinkerOnLeft:            true,
+		BlinkerOnRight:           false,
+		BrakeApplied:             false,
 		AcceleratorPedalPosition: 0.3,
-		SteeringWheelAngle:      5.1,
-		LinearAccelerationMps2X: 0.1,
-		LinearAccelerationMps2Y: 0.2,
-		LinearAccelerationMps2Z: 9.8,
-		Version:                 1,
+		SteeringWheelAngle:       5.1,
+		LinearAccelerationMps2X:  0.1,
+		LinearAccelerationMps2Y:  0.2,
+		LinearAccelerationMps2Z:  9.8,
+		Version:                  1,
 	}
 	rows := downsample([]*pb.SeiMetadata{m}, clipTS, 36, 1.0)
 	if len(rows) != 1 {
@@ -327,5 +330,145 @@ func TestDownsample_FieldMapping(t *testing.T) {
 	}
 	if r.seiVersion != 1 {
 		t.Errorf("seiVersion: got %d", r.seiVersion)
+	}
+}
+
+func TestParseEventJSON_RejectsUnstorableContent(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"nul escape":   []byte(`{"timestamp":"2026-01-02T12:00:00","city":"a\u0000b"}`),
+		"raw nul":      []byte("{\"timestamp\":\"2026-01-02T12:00:00\",\"city\":\"a\x00b\"}"),
+		"invalid utf8": []byte("{\"timestamp\":\"2026-01-02T12:00:00\",\"city\":\"\xff\xfe\"}"),
+	} {
+		if _, err := parseEventJSON(data); err == nil {
+			t.Errorf("%s: parseEventJSON accepted content Postgres would reject", name)
+		}
+	}
+}
+
+func TestParseEventJSON_DropsNonFiniteCoords(t *testing.T) {
+	ev, err := parseEventJSON([]byte(`{"timestamp":"2026-01-02T12:00:00","est_lat":"NaN","est_lon":"Inf"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.EstLat != nil || ev.EstLon != nil {
+		t.Errorf("EstLat/EstLon = %v/%v, want nil for NaN/Inf", ev.EstLat, ev.EstLon)
+	}
+	ev, err = parseEventJSON([]byte(`{"timestamp":"2026-01-02T12:00:00","est_lat":"91","est_lon":"-181"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.EstLat != nil || ev.EstLon != nil {
+		t.Errorf("out-of-range coords kept: %v/%v", ev.EstLat, ev.EstLon)
+	}
+}
+
+// A symlinked segment must be recorded with its target's size and mtime, or
+// a change to the target is never noticed.
+func TestReadSegments_SymlinkUsesTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "real.mp4")
+	if err := os.WriteFile(target, make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "2026-01-03_09-00-00-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	segs, _, err := readSegments(dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segs) != 1 || segs[0].size != 1234 {
+		t.Fatalf("segments = %+v, want one with the target's size 1234", segs)
+	}
+}
+
+// Rates float32 can't hold exactly must still match what was stored, or every
+// scan re-extracts the whole library.
+func TestKnownSegmentExtracted_InexactRates(t *testing.T) {
+	for _, rate := range []float64{1, 0.5, 0.2, 0.1, 1.0 / 3} {
+		k := knownSegment{seiVersion: sei.ExtractorVersion, seiRateHz: float32(rate)}
+		if !k.extracted(rate) {
+			t.Errorf("rate %v: stored as float32 %v, extracted() = false", rate, k.seiRateHz)
+		}
+	}
+	if (knownSegment{seiVersion: sei.ExtractorVersion, seiRateHz: 0.5}).extracted(1) {
+		t.Error("a different rate counted as extracted")
+	}
+}
+
+// A file removed between listing the directory and stating it is skipped,
+// not an error that fails the whole directory.
+func TestReadSegments_VanishedFileIsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "gone.mp4"), filepath.Join(dir, "2026-01-03_09-00-00-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	segs, _, err := readSegments(dir, dir)
+	if err != nil || len(segs) != 0 {
+		t.Fatalf("segments = %+v, err = %v; want none and no error", segs, err)
+	}
+}
+
+func TestDownsample_DropsBadSamples(t *testing.T) {
+	clipTS := time.Date(2026, 5, 29, 9, 49, 34, 0, time.UTC)
+	samples := []*pb.SeiMetadata{
+		{FrameSeqNo: 1000, LatitudeDeg: 30.41, LongitudeDeg: -91.09},
+		{FrameSeqNo: 999, LatitudeDeg: 30.42, LongitudeDeg: -91.09},           // before the first: would wrap
+		{FrameSeqNo: 1036, LatitudeDeg: math.NaN(), LongitudeDeg: -91.09},     // not finite
+		{FrameSeqNo: 1072, LatitudeDeg: 30.43, LongitudeDeg: 181},             // out of range
+		{FrameSeqNo: 1000 + 36*7200, LatitudeDeg: 30.44, LongitudeDeg: -91.1}, // two hours in
+		{FrameSeqNo: 1108, LatitudeDeg: 30.45, LongitudeDeg: -91.09},
+	}
+	rows := downsample(samples, clipTS, 36, 1.0)
+	if len(rows) != 2 || rows[0].lat != 30.41 || rows[1].lat != 30.45 {
+		t.Fatalf("rows = %+v, want only the first and last samples", rows)
+	}
+	if got := rows[1].ts.Sub(clipTS); got != 3*time.Second {
+		t.Errorf("last row offset = %v, want 3s", got)
+	}
+}
+
+func TestRetry(t *testing.T) {
+	calls := 0
+	err := retry(context.Background(), 3, func() error {
+		calls++
+		if calls < 2 {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Errorf("err = %v, calls = %d; want success on the second call", err, calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	if err := retry(ctx, 5, func() error { calls++; return errors.New("down") }); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Errorf("cancelled: err = %v, calls = %d; want context.Canceled after one call", err, calls)
+	}
+}
+
+func TestPreferredCamera(t *testing.T) {
+	segs := func(cams ...string) []segment {
+		var s []segment
+		for _, c := range cams {
+			s = append(s, segment{camera: c})
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		cams []string
+		want string
+	}{
+		{[]string{"back", "front"}, "front"},
+		{[]string{"right_repeater", "back"}, "back"},
+		{[]string{"left_pillar", "left_repeater"}, "left_repeater"}, // by priority, not name
+		{[]string{"zcam", "acam"}, "acam"},
+		{nil, ""},
+	} {
+		if got := preferredCamera(segs(tc.cams...)); got != tc.want {
+			t.Errorf("preferredCamera(%v) = %q, want %q", tc.cams, got, tc.want)
+		}
 	}
 }

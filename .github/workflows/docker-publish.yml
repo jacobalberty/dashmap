@@ -46,7 +46,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # When called from the release workflow, build the release tag itself
           ref: ${{ inputs.version || github.ref }}
@@ -59,7 +59,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab #v4.1.4
         with:
-          cosign-release: 'v2.2.4'
+          cosign-release: 'v2.6.6'
 
       # Set up BuildKit Docker container builder to be able to build
       # multi-platform images and export cache
@@ -90,7 +90,31 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
             type=ref,event=branch
 
-      # Build and push Docker image with Buildx
+      # Build the amd64 image into the local daemon and scan it before anything
+      # is pushed, so a failing scan leaves the registry (and :latest) untouched.
+      # arm64 shares the base image and Go module set, so its findings match.
+      - name: Build image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            VERSION=${{ inputs.version || github.sha }}
+          load: true
+          tags: dashmap:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Fails the run on fixable HIGH/CRITICAL findings.
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: dashmap:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # Build (from the cache warmed above) and push all platforms.
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
         id: build-and-push
@@ -105,15 +129,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      # Scan the pushed image; fails the run on fixable HIGH/CRITICAL findings.
-      - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-and-push.outputs.digest }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
 
       # Sign the resulting Docker image digest.
       # This will only write to the public Rekor transparency log when the Docker

@@ -55,11 +55,21 @@ describe('API envelope unwrap', () => {
 describe('getClips', () => {
   it('passes limit and offset as query params', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
-      json: async () => ({ data: [], meta: { limit: 50, offset: 50, has_more: false }, error: null }),
+      ok: true,
+      json: async () => ({
+        data: [],
+        meta: { limit: 50, offset: 50, has_more: false },
+        error: null,
+      }),
     })
     vi.stubGlobal('fetch', fetchMock)
     const { getClips } = await import('../api')
-    await getClips({ from: '2026-05-01T00:00:00Z', to: '2026-05-02T00:00:00Z', limit: 50, offset: 50 })
+    await getClips({
+      from: '2026-05-01T00:00:00Z',
+      to: '2026-05-02T00:00:00Z',
+      limit: 50,
+      offset: 50,
+    })
     const url: string = fetchMock.mock.calls[0][0] as string
     expect(url).toContain('limit=50')
     expect(url).toContain('offset=50')
@@ -69,6 +79,7 @@ describe('getClips', () => {
 describe('getCalendar', () => {
   it('passes tz param', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
       json: async () => ({ data: [], meta: null, error: null }),
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -76,5 +87,42 @@ describe('getCalendar', () => {
     await getCalendar({ tz: 'America/Los_Angeles' })
     const url: string = fetchMock.mock.calls[0][0] as string
     expect(url).toContain('tz=America%2FLos_Angeles')
+  })
+})
+
+describe('non-envelope responses', () => {
+  it('throws an http_ APIError for a proxy error page', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <')
+        },
+      }),
+    )
+    const { getCars } = await import('../api')
+    await expect(getCars()).rejects.toMatchObject({ name: 'APIError', code: 'http_502' })
+  })
+
+  it('prefers the envelope error over the status', async () => {
+    mockFetch({ data: null, error: { code: 'not_found', message: 'clip not found' } }, false, 404)
+    const { getClipDetail } = await import('../api')
+    await expect(getClipDetail(1)).rejects.toMatchObject({ code: 'not_found' })
+  })
+})
+
+describe('request options', () => {
+  it('passes the abort signal to fetch', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: async () => ({ data: {}, error: null }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const { getClipDetail } = await import('../api')
+    const ctrl = new AbortController()
+    await getClipDetail(7, { signal: ctrl.signal })
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ signal: ctrl.signal })
   })
 })

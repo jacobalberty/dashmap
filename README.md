@@ -38,8 +38,12 @@ services:
 ```
 
 Migrations run automatically on `serve` (`AUTO_MIGRATE=true`). The image runs as a non-root
-user, has no shell, and its `HEALTHCHECK` runs `/dashmap healthcheck`. There is **no built-in
+user, has no shell, and its `HEALTHCHECK` runs `/dashmap healthcheck`, which probes `/livez` for
+`serve` and checks the worker's heartbeat file for `worker`. There is **no built-in
 authentication**: run it behind a reverse proxy or auth layer and don't expose it publicly.
+
+Run one `worker` per car. A second worker for the same `CAR_KEY` waits on a database lock
+until the first one stops, so it can be used as a standby, but it never ingests alongside it.
 
 ## Configuration
 
@@ -59,6 +63,9 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `BASEMAP_PMTILES` | – | Path to a `.pmtiles` basemap (see below) |
 | `ZIP_COMPRESSION` | `store` | `store` or `deflate` for clip downloads |
 | `TRACK_GAP` / `TRACK_SIMPLIFY_M` | `2m` / `5` | Track run gap and simplification (metres) |
+| `STREAM_IDLE_TIMEOUT` | `2m` | Close a video/download stream whose client accepts no data for this long (also ends paused playback; browsers re-request on resume) |
+| `PRUNE_MISSING` / `PRUNE_MAX_FRACTION` | `true` / `0.5` | Delete rows for footage removed from disk; skip pruning if more than this share of a car's files vanished at once (an unmounted drive) |
+| `TRACK_MAX_POINTS` / `TRACK_MAX_ROWS` | `10000` / `250000` | Most points `/api/track` returns, and most it loads before sampling one point per time bucket |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` | `debug\|info\|warn\|error` · `json\|text` |
 
 ## Development
@@ -66,11 +73,14 @@ All settings are environment variables. See [`.env.example`](.env.example).
 **Prerequisites:** Go 1.27+, Node 24+, Docker, [buf](https://buf.build/docs/installation)
 
 ```sh
+# List every make target
+make help
+
 # Copy and fill in .env
 cp .env.example .env
 
-# Start Postgres
-docker compose up postgres -d
+# Start Postgres (bound to localhost)
+make db
 
 # Run API server (no embedded SPA — serves API only)
 make run-api
@@ -142,21 +152,23 @@ at the resulting file.
          - /path/to/my-region.pmtiles:/basemap/my-region.pmtiles:ro
    ```
 
-**Run tests:**
+**Run tests and checks** (see [CONTRIBUTING.md](CONTRIBUTING.md)):
 ```sh
-make test                # unit tests (no DB required)
-make test-integration    # requires DATABASE_URL set
+make check               # everything CI checks: Go + web (needs DATABASE_URL, see make db)
+make test                # Go unit tests only, no database
+make test-race           # Go unit + integration tests with -race, as CI
+make test-integration    # integration tests in a throwaway container against compose Postgres
 ```
 
 ## Releases & security
 
 - **Cut a release:** push a `vX.Y.Z` tag, or run the *Release* workflow manually (leave the
-  version empty to compute the next semver from conventional commits). It creates the GitHub
-  release with a changelog, then builds and pushes a multi-arch (`amd64`/`arm64`) image to
-  `ghcr.io/jacobalberty/dashmap` (`X.Y.Z`, `X.Y`, `X`, `latest`), Trivy-scans it and signs it
-  with cosign.
+  version empty to compute the next semver from conventional commits). It creates a draft
+  GitHub release with a changelog, Trivy-scans the image, pushes a multi-arch
+  (`amd64`/`arm64`) image to `ghcr.io/jacobalberty/dashmap` (`X.Y.Z`, `X.Y`, `X`, `latest`),
+  signs it with cosign, and only then publishes the release.
 - **Gates before any image is published:** `go vet`, race + integration tests, `go fix`,
-  golangci-lint (incl. gosec), govulncheck, web typecheck/lint/test/build, `npm audit`,
-  buf lint/diff, and a full-history gitleaks secret scan. CodeQL and Dependabot run separately.
+  golangci-lint (incl. gosec), govulncheck, web typecheck/lint/format/test/build, `npm audit`,
+  buf lint/diff, and a gitleaks secret scan. CodeQL and Dependabot run separately.
 - **Health:** the distroless image has no shell, so the container `HEALTHCHECK` runs
-  `/dashmap healthcheck` (probes `/livez`). `/dashmap version` prints the build version.
+  `/dashmap healthcheck` (probes `/livez` for `serve`, the heartbeat file for `worker`). `/dashmap version` prints the build version.

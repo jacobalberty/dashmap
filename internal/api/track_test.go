@@ -58,9 +58,9 @@ func TestBuildTrackRunsStrideCap(t *testing.T) {
 		}
 		pts = append(pts, pt(i, float64(i)*0.001, lon))
 	}
-	runs, returned := buildTrackRuns(pts, time.Minute, 1, 20)
-	if returned > 20 {
-		t.Fatalf("returned %d points, want <= 20", returned)
+	runs, returned, strided := buildTrackRuns(pts, time.Minute, 1, 20)
+	if returned > 20 || !strided {
+		t.Fatalf("returned %d points (strided %v), want <= 20 and strided", returned, strided)
 	}
 	if len(runs) != 1 {
 		t.Fatalf("got %d runs, want 1", len(runs))
@@ -68,11 +68,29 @@ func TestBuildTrackRunsStrideCap(t *testing.T) {
 }
 
 func TestBuildTrackRunsEmpty(t *testing.T) {
-	runs, returned := buildTrackRuns(nil, time.Minute, 5, 100)
+	runs, returned, strided := buildTrackRuns(nil, time.Minute, 5, 100)
 	if runs == nil {
 		t.Fatal("runs is nil, want non-nil empty slice")
 	}
-	if len(runs) != 0 || returned != 0 {
-		t.Fatalf("got %d runs / %d returned, want 0/0", len(runs), returned)
+	if len(runs) != 0 || returned != 0 || strided {
+		t.Fatalf("got %d runs / %d returned / strided %v, want 0/0/false", len(runs), returned, strided)
+	}
+}
+
+// A zig-zag run where every point is significant is the worst case for the
+// split order; the iterative version must still keep every point.
+func TestDouglasPeucker_LongZigZag(t *testing.T) {
+	const n = 2000
+	pts := make([]query.TrackPoint, n)
+	for i := range pts {
+		lat := 30.0
+		if i%2 == 1 {
+			lat += 0.001 // ~110 m off the line
+		}
+		pts[i] = query.TrackPoint{Lat: lat, Lon: -91 + float64(i)*0.001}
+	}
+	out := douglasPeucker(pts, 5)
+	if len(out) != n {
+		t.Fatalf("kept %d of %d points, want all", len(out), n)
 	}
 }

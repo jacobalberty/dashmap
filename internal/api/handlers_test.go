@@ -7,10 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/jacobalberty/dashmap/internal/config"
 	"github.com/jacobalberty/dashmap/internal/media"
@@ -19,29 +21,33 @@ import (
 
 // stubQuerier is a controllable Querier for handler tests.
 type stubQuerier struct {
-	carID      int64
-	carErr     error
-	cars       []query.Car
-	clips      []query.ClipListItem
-	clipsMore  bool
-	markers    []query.ClipMarker
-	track      []query.TrackPoint
-	detail     *query.ClipDetail
-	detailErr  error
-	clipTrack  []query.ClipTrackPoint
-	segRel     string
-	segErr     error
-	thumbRel   string
-	thumbErr   error
-	zip        *query.ClipZipInfo
-	zipErr     error
-	status     *query.Status
+	carID        int64
+	carErr       error
+	cars         []query.Car
+	clips        []query.ClipListItem
+	clipsMore    bool
+	markers      []query.ClipMarker
+	track        []query.TrackPoint
+	trackSampled bool
+	trackMaxRows int
+	detail       *query.ClipDetail
+	detailErr    error
+	clipTrack    []query.ClipTrackPoint
+	clipTrackErr error
+	calendarErr  error
+	segRel       string
+	segErr       error
+	thumbRel     string
+	thumbErr     error
+	zip          *query.ClipZipInfo
+	zipErr       error
+	status       *query.Status
 }
 
 func (s *stubQuerier) CarIDByKey(context.Context, string) (int64, error) { return s.carID, s.carErr }
 func (s *stubQuerier) ListCars(context.Context) ([]query.Car, error)     { return s.cars, nil }
 func (s *stubQuerier) Calendar(context.Context, int64, time.Time, time.Time, string) ([]query.CalendarDay, error) {
-	return []query.CalendarDay{}, nil
+	return []query.CalendarDay{}, s.calendarErr
 }
 func (s *stubQuerier) ListClips(context.Context, int64, time.Time, time.Time, []string, int, int) ([]query.ClipListItem, bool, error) {
 	return s.clips, s.clipsMore, nil
@@ -49,13 +55,17 @@ func (s *stubQuerier) ListClips(context.Context, int64, time.Time, time.Time, []
 func (s *stubQuerier) ClipMarkers(context.Context, int64, time.Time, time.Time, int) ([]query.ClipMarker, bool, error) {
 	return s.markers, false, nil
 }
-func (s *stubQuerier) Track(context.Context, int64, time.Time, time.Time) ([]query.TrackPoint, error) {
-	return s.track, nil
+func (s *stubQuerier) Track(_ context.Context, _ int64, _, _ time.Time, maxRows int) ([]query.TrackPoint, bool, error) {
+	s.trackMaxRows = maxRows
+	return s.track, s.trackSampled, nil
 }
 func (s *stubQuerier) ClipDetail(context.Context, int64) (*query.ClipDetail, error) {
 	return s.detail, s.detailErr
 }
 func (s *stubQuerier) ClipTrack(context.Context, int64) ([]query.ClipTrackPoint, error) {
+	if s.clipTrackErr != nil {
+		return nil, s.clipTrackErr
+	}
 	if s.clipTrack == nil {
 		return []query.ClipTrackPoint{}, nil
 	}
@@ -80,24 +90,14 @@ func testServer(t *testing.T, q Querier, res *media.Resolver) *Server {
 		Querier:  q,
 		Resolver: res,
 		Pinger:   &stubPinger{},
-		Cfg: &config.Config{
-			CarKey:            "default",
-			ScanInterval:      5 * time.Minute,
-			ZipCompression:    "store",
-			TrackGap:          2 * time.Minute,
-			TrackSimplifyM:    5,
-			TrackMaxPoints:    10000,
-			ClipMarkersMax:    10000,
-			ClipsDefaultLimit: 500,
-			ClipsMaxLimit:     2000,
-		},
+		Cfg:      config.Defaults(),
 	})
 }
 
 func do(srv *Server, method, target string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, nil)
 	rec := httptest.NewRecorder()
-	srv.routes().ServeHTTP(rec, req)
+	srv.srv.Handler.ServeHTTP(rec, req) // the full middleware chain, as served
 	return rec
 }
 
@@ -280,6 +280,35 @@ func TestHandleClipsMethodNotAllowed(t *testing.T) {
 	}
 }
 
+// With the SPA embedded, non-GET requests to API paths must still be
+// rejected rather than answered with index.html, while GETs of unknown
+// non-API paths fall through to the SPA.
+func TestSPAFallbackIsGETOnly(t *testing.T) {
+	srv := testServer(t, &stubQuerier{}, nil)
+	srv.deps.SPA = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<!doctype html>spa"))
+	})
+	srv.srv.Handler = srv.handler()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+		spa          bool
+	}{
+		{http.MethodPost, "/api/clips", http.StatusMethodNotAllowed, false},
+		{http.MethodDelete, "/api/clips/1", http.StatusMethodNotAllowed, false},
+		{http.MethodPost, "/api/nope", http.StatusMethodNotAllowed, false},
+		{http.MethodGet, "/api/nope", http.StatusNotFound, false},
+		{http.MethodGet, "/clip/42", http.StatusOK, true},
+		{http.MethodHead, "/", http.StatusOK, true},
+	} {
+		rec := do(srv, tc.method, tc.path)
+		gotSPA := strings.Contains(rec.Body.String(), "spa")
+		if rec.Code != tc.want || gotSPA != tc.spa {
+			t.Errorf("%s %s = %d spa=%v, want %d spa=%v", tc.method, tc.path, rec.Code, gotSPA, tc.want, tc.spa)
+		}
+	}
+}
+
 // --- media handlers (real resolver over a temp dir) ---
 
 func tempResolver(t *testing.T) (*media.Resolver, string) {
@@ -376,5 +405,82 @@ func TestHandleThumbMissing(t *testing.T) {
 	rec := do(srv, http.MethodGet, "/api/thumb/1")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestHandleTrack(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	q := &stubQuerier{carID: 1, track: []query.TrackPoint{
+		{TS: t0, Lat: 30, Lon: -91, ClipID: 1},
+		{TS: t0.Add(time.Second), Lat: 30.001, Lon: -91, ClipID: 1},
+	}}
+	srv := testServer(t, q, nil)
+
+	rec := do(srv, http.MethodGet, "/api/track?from=2026-01-01&to=2026-01-01")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	if q.trackMaxRows != srv.deps.Cfg.TrackMaxRows {
+		t.Errorf("Track maxRows = %d, want TrackMaxRows %d", q.trackMaxRows, srv.deps.Cfg.TrackMaxRows)
+	}
+	var env struct {
+		Data [][]query.TrackPoint `json:"data"`
+		Meta map[string]any       `json:"meta"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.Data) != 1 || env.Meta["sampled"] != false || env.Meta["thinned"] != false || env.Meta["total"] != float64(2) {
+		t.Errorf("data=%v meta=%v", env.Data, env.Meta)
+	}
+
+	q.trackSampled = true
+	rec = do(srv, http.MethodGet, "/api/track?from=2026-01-01&to=2026-01-01")
+	if err := json.NewDecoder(rec.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Meta["sampled"] != true || env.Meta["simplified"] != true || env.Meta["thinned"] != true {
+		t.Errorf("sampled meta = %v", env.Meta)
+	}
+
+	if rec := do(srv, http.MethodGet, "/api/track?from=2026-01-02&to=2026-01-01"); rec.Code != http.StatusBadRequest {
+		t.Errorf("reversed range status = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleCalendarTimeZones(t *testing.T) {
+	q := &stubQuerier{carID: 1}
+	srv := testServer(t, q, nil)
+	if rec := do(srv, http.MethodGet, "/api/calendar?tz=Local"); rec.Code != http.StatusBadRequest {
+		t.Errorf("tz=Local: status %d, want 400 (Postgres has no Local zone)", rec.Code)
+	}
+	q.calendarErr = &pgconn.PgError{Code: "22023", Message: `time zone "X" not recognized`}
+	if rec := do(srv, http.MethodGet, "/api/calendar?tz=UTC"); rec.Code != http.StatusBadRequest {
+		t.Errorf("zone rejected by Postgres: status %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleClipTrackMissingClip(t *testing.T) {
+	srv := testServer(t, &stubQuerier{clipTrackErr: pgx.ErrNoRows}, nil)
+	if rec := do(srv, http.MethodGet, "/api/clips/42/track"); rec.Code != http.StatusNotFound {
+		t.Errorf("status %d, want 404", rec.Code)
+	}
+}
+
+func TestHandleCalendarInvalidTZ(t *testing.T) {
+	rec := do(testServer(t, &stubQuerier{carID: 1}, nil), http.MethodGet, "/api/calendar?tz=Not/AReal_Zone")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	e := decodeEnvelope(t, rec)
+	if e.Error == nil || e.Error.Code != codeBadRequest {
+		t.Fatalf("error = %+v, want bad_request", e.Error)
+	}
+}
+
+func TestHandleCalendarValidTZ(t *testing.T) {
+	rec := do(testServer(t, &stubQuerier{carID: 1}, nil), http.MethodGet, "/api/calendar?tz=America/Los_Angeles")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }

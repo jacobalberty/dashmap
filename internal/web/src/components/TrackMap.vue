@@ -1,12 +1,28 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, watch, ref } from 'vue'
+import { onUnmounted, watch, ref } from 'vue'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useRouter } from 'vue-router'
 import { useBrowseStore } from '@/stores/browse'
-import { initPMTilesProtocol, resolveMapStyle, addArrowImage, addPinImage } from '@/lib/map'
-import { runsToGeoJSON, runEndpointsGeoJSON, markersToGeoJSON, spiderGeoJSON, computeBounds } from '@/lib/geo'
+import {
+  addTrackMapLayers,
+  emptyFC,
+  TRACK_SRC,
+  ENDPOINTS_SRC,
+  MARKERS_SRC,
+  SPIDER_SRC,
+  SPIDER_LEGS_SRC,
+} from '@/lib/trackMapLayers'
+import { useMapLifecycle } from '@/composables/useMapLifecycle'
+import {
+  runsToGeoJSON,
+  runEndpointsGeoJSON,
+  markersToGeoJSON,
+  spiderGeoJSON,
+  computeBounds,
+} from '@/lib/geo'
 import type { ClipMarker } from '@/types'
+import { buildClipPopup } from '@/lib/clipPopup'
 
 const store = useBrowseStore()
 const router = useRouter()
@@ -18,215 +34,86 @@ let map: maplibregl.Map | null = null
 let spiderOpen = false
 let popup: maplibregl.Popup | null = null
 
-const TRACK_SRC = 'track'
-const ENDPOINTS_SRC = 'endpoints'
-const MARKERS_SRC = 'markers'
-const SPIDER_SRC = 'spider'
-const SPIDER_LEGS_SRC = 'spider-legs'
-
-onMounted(async () => {
-  initPMTilesProtocol()
-  const style = await resolveMapStyle()
-
-  map = new maplibregl.Map({
-    container: container.value!,
-    style,
-    zoom: 4,
-    center: [-98, 39],
-    fadeDuration: 150,
-  })
-
-  map.addControl(new maplibregl.NavigationControl(), 'top-right')
-  map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right')
-
-  map.on('load', () => {
-    if (!map) return
-    addArrowImage(map)
-    addPinImage(map, 'pin-start', '#34d399')
-    addPinImage(map, 'pin-end', '#f87171')
-
-    // ── Track ────────────────────────────────────────────────────────────────
-    map.addSource(TRACK_SRC, { type: 'geojson', data: emptyFC() })
-    map.addSource(ENDPOINTS_SRC, { type: 'geojson', data: emptyFC() })
-
-    map.addLayer({
-      id: 'track-line',
-      type: 'line',
-      source: TRACK_SRC,
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#4f8ef7', 'line-width': 2.5, 'line-opacity': 0.85 },
-    })
-
-    map.addLayer({
-      id: 'track-arrows',
-      type: 'symbol',
-      source: TRACK_SRC,
-      layout: {
-        'symbol-placement': 'line',
-        'symbol-spacing': 60,
-        'icon-image': 'track-arrow',
-        'icon-size': 0.9,
-        'icon-rotation-alignment': 'map',
-        'icon-keep-upright': false,
-        'icon-allow-overlap': false,
-      },
-    })
-
-    map.addLayer({
-      id: 'track-endpoints',
-      type: 'symbol',
-      source: ENDPOINTS_SRC,
-      layout: {
-        'icon-image': ['match', ['get', 'role'], 'start', 'pin-start', 'pin-end'],
-        'icon-size': 1,
-        'icon-allow-overlap': true,
-      },
-    })
-
-    // ── Markers ──────────────────────────────────────────────────────────────
-    map.addSource(MARKERS_SRC, {
-      type: 'geojson',
-      data: emptyFC(),
-      cluster: true,
-      clusterMaxZoom: 16,
-      clusterRadius: 40,
-    })
-
-    // Cluster circles
-    map.addLayer({
-      id: 'markers-clusters',
-      type: 'circle',
-      source: MARKERS_SRC,
-      filter: ['has', 'point_count'],
-      paint: {
-        'circle-color': ['step', ['get', 'point_count'], '#4f8ef7', 5, '#a78bfa', 20, '#f59e0b'],
-        'circle-radius': ['step', ['get', 'point_count'], 14, 5, 18, 20, 22],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': 'rgba(255,255,255,0.2)',
-      },
-    })
-
-    map.addLayer({
-      id: 'markers-cluster-count',
-      type: 'symbol',
-      source: MARKERS_SRC,
-      filter: ['has', 'point_count'],
-      layout: {
-        'text-field': '{point_count_abbreviated}',
-        'text-font': ['Noto Sans Bold'],
-        'text-size': 11,
-      },
-      paint: { 'text-color': '#fff' },
-    })
-
-    // Individual (unclustered) markers
-    map.addLayer({
-      id: 'markers-unclustered',
-      type: 'circle',
-      source: MARKERS_SRC,
-      filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-radius': 6,
-        'circle-color': [
-          'match', ['get', 'kind'],
-          'sentry', '#f59e0b',
-          'saved', '#60a5fa',
-          '#94a3b8',
-        ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': [
-          'case',
-          ['==', ['get', 'id'], store.selectedClipId ?? -1],
-          '#fff',
-          'rgba(255,255,255,0.25)',
-        ],
-        'circle-stroke-opacity': 1,
-      },
-    })
-
-    // ── Spider ───────────────────────────────────────────────────────────────
-    map.addSource(SPIDER_SRC, { type: 'geojson', data: emptyFC() })
-    map.addSource(SPIDER_LEGS_SRC, { type: 'geojson', data: emptyFC() })
-
-    map.addLayer({
-      id: 'spider-legs',
-      type: 'line',
-      source: SPIDER_LEGS_SRC,
-      paint: { 'line-color': 'rgba(255,255,255,0.25)', 'line-width': 1 },
-    })
-
-    map.addLayer({
-      id: 'spider-markers',
-      type: 'circle',
-      source: SPIDER_SRC,
-      paint: {
-        'circle-radius': 7,
-        'circle-color': [
-          'match', ['get', 'kind'],
-          'sentry', '#f59e0b',
-          'saved', '#60a5fa',
-          '#94a3b8',
-        ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': 'rgba(255,255,255,0.5)',
-      },
-    })
-
-    // ── Click handlers ───────────────────────────────────────────────────────
-    map.on('click', 'markers-clusters', onClusterClick)
-    map.on('click', 'markers-unclustered', onMarkerClick)
-    map.on('click', 'spider-markers', onSpiderMarkerClick)
-    map.on('dblclick', 'markers-unclustered', onMarkerDblClick)
-    map.on('dblclick', 'spider-markers', onSpiderMarkerDblClick)
-    map.on('click', onMapClick)
-
-    // Cursor changes
-    for (const layer of ['markers-clusters', 'markers-unclustered', 'spider-markers']) {
-      map.on('mouseenter', layer, () => { if (map) map.getCanvas().style.cursor = 'pointer' })
-      map.on('mouseleave', layer, () => { if (map) map.getCanvas().style.cursor = '' })
-    }
-  })
+const { ready } = useMapLifecycle(container, {
+  options: () => ({ zoom: 4, center: [-98, 39], fadeDuration: 150 }),
+  onCreate: (m) => {
+    map = m
+    m.addControl(new maplibregl.NavigationControl(), 'top-right')
+    m.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right')
+  },
+  onLoad: (m) => addLayers(m),
 })
+
+function addLayers(map: maplibregl.Map) {
+  addTrackMapLayers(map, store.selectedClipId)
+
+  // ── Click handlers ───────────────────────────────────────────────────────
+  map.on('click', 'markers-clusters', onClusterClick)
+  map.on('click', 'markers-unclustered', onMarkerClick)
+  map.on('click', 'spider-markers', onSpiderMarkerClick)
+  map.on('dblclick', 'markers-unclustered', onMarkerDblClick)
+  map.on('dblclick', 'spider-markers', onSpiderMarkerDblClick)
+  map.on('click', onMapClick)
+
+  // Cursor changes
+  for (const layer of ['markers-clusters', 'markers-unclustered', 'spider-markers']) {
+    map.on('mouseenter', layer, () => {
+      map.getCanvas().style.cursor = 'pointer'
+    })
+    map.on('mouseleave', layer, () => {
+      map.getCanvas().style.cursor = ''
+    })
+  }
+}
 
 onUnmounted(() => {
   popup?.remove()
-  map?.remove()
+  map = null // removed by useMapLifecycle
 })
 
 // ── Watchers ────────────────────────────────────────────────────────────────
 
-watch([() => store.trackRuns, () => store.markers], ([runs, markers]) => {
-  if (!map?.loaded()) return
-  updateMapData(runs, markers)
+// Depends on `ready` too, so data that arrived before the map loaded (or was
+// already in the store when the view remounted) is drawn once it has.
+watch(
+  [ready, () => store.trackRuns, () => store.markers],
+  ([isReady, runs, markers]) => {
+    if (isReady) updateMapData(runs, markers)
+  },
+  { immediate: true },
+)
+
+watch([ready, () => store.selectedClipId], ([isReady, id]) => {
+  if (isReady) updateSelectedPaint(id)
 })
 
-watch(() => store.selectedClipId, (id) => {
-  updateSelectedPaint(id)
-})
-
-watch(showTrack, (v) => {
-  if (!map?.loaded()) return
+watch([ready, showTrack], ([isReady, v]) => {
+  if (!isReady || !map) return
   const vis = v ? 'visible' : 'none'
   for (const l of ['track-line', 'track-arrows', 'track-endpoints']) {
     if (map.getLayer(l)) map.setLayoutProperty(l, 'visibility', vis)
   }
 })
 
-watch(() => store.markersCapped, (capped) => {
-  noticeText.value = capped ? 'Showing a sample of markers — narrow the range for full detail.' : null
-})
+watch(
+  () => store.markersCapped,
+  (capped) => {
+    noticeText.value = capped
+      ? 'Showing a sample of markers — narrow the range for full detail.'
+      : null
+  },
+)
 
-watch(() => store.trackMeta, (meta) => {
-  if (meta?.simplified && !store.markersCapped) {
-    noticeText.value = 'Track simplified — narrow the range for full resolution.'
-  }
-})
+watch(
+  () => store.trackMeta,
+  (meta) => {
+    if (meta?.thinned && !store.markersCapped) {
+      noticeText.value = 'Track simplified — narrow the range for full resolution.'
+    }
+  },
+)
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-function emptyFC() {
-  return { type: 'FeatureCollection' as const, features: [] }
-}
 
 function updateMapData(runs: typeof store.trackRuns, markers: typeof store.markers) {
   if (!map) return
@@ -271,21 +158,24 @@ async function onClusterClick(e: maplibregl.MapMouseEvent) {
   if (!clusterId) return
   const src = map.getSource(MARKERS_SRC) as maplibregl.GeoJSONSource
 
-  // Check if we can zoom further.
-  const zoom = await new Promise<number>((res) => src.getClusterExpansionZoom(clusterId, (_, z) => res(z ?? 20)))
-  if (zoom <= map.getMaxZoom()) {
-    map.easeTo({ center: (features[0].geometry as GeoJSON.Point).coordinates as [number, number], zoom })
-    return
-  }
-
-  // At max zoom — spiderfy co-located leaves.
-  const leaves = await new Promise<ClipMarker[]>((res) =>
-    src.getClusterLeaves(clusterId, 40, 0, (_, f) => {
-      res((f ?? []).map((feat) => feat.properties as unknown as ClipMarker))
-    }),
-  )
   const center = (features[0].geometry as GeoJSON.Point).coordinates as [number, number]
-  openSpider(center, leaves)
+  try {
+    // Zoom in while the cluster can still split; at max zoom, spiderfy its
+    // co-located leaves instead.
+    const zoom = await src.getClusterExpansionZoom(clusterId)
+    if (!map) return // unmounted while waiting on the worker
+    if (zoom <= map.getMaxZoom()) {
+      map.easeTo({ center, zoom })
+      return
+    }
+    const leaves = (await src.getClusterLeaves(clusterId, 40, 0)).map(
+      (feat) => feat.properties as unknown as ClipMarker,
+    )
+    if (map) openSpider(center, leaves)
+  } catch (err) {
+    // The source can be replaced (new data) while a request is in flight.
+    console.warn('cluster lookup failed', err)
+  }
 }
 
 function onMarkerClick(e: maplibregl.MapMouseEvent) {
@@ -371,30 +261,11 @@ function showPopup(clipId: number, coords: [number, number]) {
   const clip = store.clips.find((c) => c.id === clipId)
   if (!clip) return
 
-  const kindColor = clip.kind === 'sentry' ? '#f59e0b' : clip.kind === 'saved' ? '#60a5fa' : '#94a3b8'
-  const time = new Date(clip.clip_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  const city = clip.city ? `<div style="font-size:10px;color:#9199a6;margin-top:2px">${clip.city}</div>` : ''
-  const reason = clip.reason ? `<div style="font-size:10px;color:#9199a6">${clip.reason}</div>` : ''
-
-  const html = `
-    <div style="background:#1a1c23;border-radius:6px;padding:8px 10px;min-width:140px;font-family:system-ui">
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-        <span style="font-size:12px;font-weight:600;color:#e2e4ea">${time}</span>
-        <span style="font-size:10px;font-weight:700;color:${kindColor};text-transform:uppercase;letter-spacing:.5px">${clip.kind}</span>
-      </div>
-      ${reason}${city}
-      <button onclick="window.__dashmapPlay(${clipId})"
-        style="margin-top:6px;width:100%;background:#4f8ef7;border:none;border-radius:4px;padding:4px 0;font-size:11px;color:#fff;cursor:pointer">
-        ▶ Play
-      </button>
-    </div>`
-
-  // Bind the play handler onto window so the inline onclick can find it.
-  ;(window as unknown as Record<string, unknown>).__dashmapPlay = (id: number) => {
-    store.selectClip(id)
-    router.push(`/clip/${id}`)
+  const content = buildClipPopup(clip, () => {
+    store.selectClip(clipId)
+    router.push(`/clip/${clipId}`)
     popup?.remove()
-  }
+  })
 
   popup = new maplibregl.Popup({
     closeButton: false,
@@ -402,7 +273,7 @@ function showPopup(clipId: number, coords: [number, number]) {
     className: 'dashmap-popup',
   })
     .setLngLat(coords)
-    .setHTML(html)
+    .setDOMContent(content)
     .addTo(map!)
 }
 </script>
@@ -430,8 +301,15 @@ function showPopup(clipId: number, coords: [number, number]) {
       <span>Loading…</span>
     </div>
 
-    <div v-if="store.hasRange && store.markers.length === 0 && store.trackRuns.length === 0 && !store.mapLoading"
-         class="map-empty">
+    <div
+      v-if="
+        store.hasRange &&
+        store.markers.length === 0 &&
+        store.trackRuns.length === 0 &&
+        !store.mapLoading
+      "
+      class="map-empty"
+    >
       No GPS data in this range.
     </div>
   </div>
@@ -457,7 +335,7 @@ function showPopup(clipId: number, coords: [number, number]) {
 }
 
 .track-toggle {
-  background: rgba(19,20,26,0.88);
+  background: rgba(19, 20, 26, 0.88);
   border: 1px solid var(--border);
   color: var(--text-2);
   border-radius: var(--radius);
@@ -466,15 +344,19 @@ function showPopup(clipId: number, coords: [number, number]) {
   cursor: pointer;
   backdrop-filter: blur(4px);
 }
-.track-toggle:hover { color: var(--text-1); }
-.track-toggle.active { color: #4f8ef7; }
+.track-toggle:hover {
+  color: var(--text-1);
+}
+.track-toggle.active {
+  color: #4f8ef7;
+}
 
 .map-notice {
   position: absolute;
   bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(19,20,26,0.9);
+  background: rgba(19, 20, 26, 0.9);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 12px 6px 10px;
@@ -503,7 +385,7 @@ function showPopup(clipId: number, coords: [number, number]) {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14,15,17,0.35);
+  background: rgba(14, 15, 17, 0.35);
   font-size: 13px;
   color: var(--text-2);
   pointer-events: none;
@@ -515,7 +397,7 @@ function showPopup(clipId: number, coords: [number, number]) {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background: rgba(19,20,26,0.85);
+  background: rgba(19, 20, 26, 0.85);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px 20px;
@@ -530,8 +412,53 @@ function showPopup(clipId: number, coords: [number, number]) {
 .maplibregl-popup-content {
   background: transparent !important;
   padding: 0 !important;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.5) !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5) !important;
   border-radius: 6px !important;
 }
-.maplibregl-popup-tip { display: none !important; }
+.maplibregl-popup-tip {
+  display: none !important;
+}
+
+.clip-popup {
+  background: #1a1c23;
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-width: 140px;
+  font-family: system-ui;
+}
+.clip-popup__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.clip-popup__time {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e4ea;
+}
+.clip-popup__kind {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.clip-popup__meta {
+  font-size: 10px;
+  color: #9199a6;
+}
+.clip-popup__city {
+  margin-top: 2px;
+}
+.clip-popup__play {
+  margin-top: 6px;
+  width: 100%;
+  background: #4f8ef7;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 0;
+  font-size: 11px;
+  color: #fff;
+  cursor: pointer;
+}
 </style>
