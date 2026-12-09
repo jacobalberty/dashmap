@@ -35,6 +35,9 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # Renovate updates the node image together with .nvmrc (see renovate.json).
+      - dependency-name: node
     groups:
       docker-minor-patch:
         update-types: [minor, patch]

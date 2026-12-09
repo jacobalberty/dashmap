@@ -1,14 +1,27 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "description": "Dependabot owns dependency, action and Docker updates; Renovate only bumps the go directive in go.mod.",
-  "enabledManagers": ["gomod"],
+  "description": "Dependabot owns dependency, action and most Docker updates. Renovate bumps the go directive in go.mod, and Node: .nvmrc (which CI reads) together with the Dockerfile's node image, since Dependabot cannot update .nvmrc.",
+  "enabledManagers": ["gomod", "nvm", "dockerfile"],
   "packageRules": [
     {
       "description": "Leave require/tool dependencies to Dependabot",
       "matchManagers": ["gomod"],
       "matchDepTypes": ["require", "indirect", "tool"],
       "enabled": false
+    },
+    {
+      "description": "In the Dockerfile Renovate only handles the node image; Dependabot keeps golang and distroless",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["!node"],
+      "enabled": false
+    },
+    {
+      "description": "Move .nvmrc and the Dockerfile's node image in one PR, and only to even (LTS-track) majors",
+      "matchManagers": ["nvm", "dockerfile"],
+      "matchPackageNames": ["node"],
+      "groupName": "Node",
+      "allowedVersions": "/^\\d*[02468](\\D|$)/"
     }
   ]
 }

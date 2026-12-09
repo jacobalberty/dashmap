@@ -70,7 +70,7 @@ All settings are environment variables. See [`.env.example`](.env.example).
 
 ## Development
 
-**Prerequisites:** Go 1.27+, Node 24+, Docker, [buf](https://buf.build/docs/installation)
+**Prerequisites:** Go 1.27+, Node 26+, Docker, [buf](https://buf.build/docs/installation)
 
 ```sh
 # List every make target
