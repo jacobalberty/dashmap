@@ -109,8 +109,13 @@ func readSegments(dirAbs, videoRoot string) ([]segment, map[string]bool, error) 
 		}
 		// DirEntry.Info is an lstat: for a symlinked file it describes the
 		// link, so a change to the target would never be noticed.
+		// The directory itself was checked by walkFolders, so only a symlinked
+		// file can lead outside VIDEO_ROOT.
 		fi, err := e.Info()
 		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if escapesRoot(videoRoot, abs) {
+				continue
+			}
 			fi, err = os.Stat(abs)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
