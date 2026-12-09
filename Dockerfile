@@ -3,7 +3,7 @@
 # Stage 1: build the Vue SPA (platform-independent output, so always run natively)
 # Base images are pinned by digest (Dependabot keeps them current), so a
 # rebuilt tag can't change what an existing commit builds.
-FROM --platform=$BUILDPLATFORM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS frontend
+FROM --platform=$BUILDPLATFORM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS frontend
 WORKDIR /build
 COPY internal/web/package*.json ./
 # No dependency needs an install script; skipping them keeps package code from
