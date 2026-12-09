@@ -15,7 +15,14 @@ import (
 // ExtractorVersion is bumped whenever the parsing algorithm changes in a way
 // that would produce different track_point rows for the same file.  Ingest uses
 // this to decide whether to reprocess a segment.
-const ExtractorVersion = 1
+//
+// History:
+//   - 1: initial extractor.
+//   - 2: no parsing change. Bumped once so every clip is re-extracted: before
+//     #67, a clip whose back camera file was ingested before its front file
+//     kept both files' track points, doubling its track. Re-extraction now
+//     replaces a clip's points as a whole, which repairs those clips.
+const ExtractorVersion = 2
 
 // Result is returned by Extract.
 type Result struct {

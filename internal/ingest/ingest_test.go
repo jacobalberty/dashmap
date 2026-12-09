@@ -365,15 +365,18 @@ func TestParseEventJSON_DropsNonFiniteCoords(t *testing.T) {
 // A symlinked segment must be recorded with its target's size and mtime, or
 // a change to the target is never noticed.
 func TestReadSegments_SymlinkUsesTarget(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(t.TempDir(), "real.mp4")
+	root := t.TempDir()
+	dir := filepath.Join(root, "RecentClips")
+	mkdir(t, dir)
+	target := filepath.Join(root, "store", "real.mp4") // inside VIDEO_ROOT
+	mkdir(t, filepath.Dir(target))
 	if err := os.WriteFile(target, make([]byte, 1234), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, filepath.Join(dir, "2026-01-03_09-00-00-front.mp4")); err != nil {
 		t.Fatal(err)
 	}
-	segs, _, err := readSegments(dir, dir)
+	segs, _, err := readSegments(dir, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,5 +473,43 @@ func TestPreferredCamera(t *testing.T) {
 		if got := preferredCamera(segs(tc.cams...)); got != tc.want {
 			t.Errorf("preferredCamera(%v) = %q, want %q", tc.cams, got, tc.want)
 		}
+	}
+}
+
+// Footage that a symlink places outside VIDEO_ROOT can't be served (media
+// serving is confined with os.Root), so ingest must not list it either.
+func TestSymlinksOutsideRootAreSkipped(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	recent := filepath.Join(root, "RecentClips")
+	mkdir(t, recent)
+	if err := os.WriteFile(filepath.Join(outside, "x.mp4"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "x.mp4"), filepath.Join(recent, "2026-01-03_09-00-00-front.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	if segs, _, err := readSegments(recent, root); err != nil || len(segs) != 0 {
+		t.Errorf("file link outside root: segments %+v, err %v; want none", segs, err)
+	}
+
+	// An event folder linked from outside is skipped; one linked from inside
+	// the root is kept.
+	saved := filepath.Join(root, "SavedClips")
+	mkdir(t, saved)
+	mkdir(t, filepath.Join(outside, "ev"))
+	mkdir(t, filepath.Join(root, "archive", "ev"))
+	if err := os.Symlink(filepath.Join(outside, "ev"), filepath.Join(saved, "2026-01-03_09-00-00")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "archive", "ev"), filepath.Join(saved, "2026-01-04_09-00-00")); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := walkFolders(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].relPath != "SavedClips/2026-01-04_09-00-00" {
+		t.Errorf("events = %+v, want only the folder linked from inside the root", events)
 	}
 }

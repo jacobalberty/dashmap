@@ -2,8 +2,10 @@ package ingest
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -57,6 +59,32 @@ func statDir(p string) (bool, error) {
 	return fi.IsDir(), nil
 }
 
+// escapesRoot reports whether path, with every symlink resolved, lies outside
+// videoRoot. Footage is served through an os.Root, which refuses anything a
+// symlink points outside VIDEO_ROOT, so ingesting such footage would only put
+// clips on the map that can never play. Escaping paths are logged and
+// skipped.
+//
+// A path that cannot be resolved for any other reason is reported as inside,
+// so reading it fails and the scan is retried rather than the path skipped;
+// a dangling link is caught the same way (its target does not exist).
+func escapesRoot(videoRoot, path string) bool {
+	root, err := filepath.EvalSymlinks(videoRoot)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		slog.Warn("ingest: skipping a symlink that points outside VIDEO_ROOT", "path", path, "target", real)
+		return true
+	}
+	return false
+}
+
 // walkFolders lists the event folders and the RecentClips directory (if
 // present) under root. Only entries named like an event folder (a timestamp)
 // count, which also leaves out hidden staging directories. An entry that
@@ -68,7 +96,7 @@ func walkFolders(root, videoRoot string) (events []eventFolder, recentAbs string
 	if err != nil {
 		return nil, "", err
 	}
-	if ok {
+	if ok && !escapesRoot(videoRoot, recent) {
 		recentAbs = recent
 	}
 
@@ -83,6 +111,9 @@ func walkFolders(root, videoRoot string) (events []eventFolder, recentAbs string
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err == nil && escapesRoot(videoRoot, pair.dir) {
+			continue
+		}
 		if err != nil {
 			return nil, "", err
 		}
@@ -92,8 +123,12 @@ func walkFolders(root, videoRoot string) (events []eventFolder, recentAbs string
 				continue
 			}
 			abs := filepath.Join(pair.dir, e.Name())
-			// statDir follows symlinks, so symlinked dirs are included.
+			// statDir follows symlinks, so symlinked folders are included as
+			// long as they stay inside VIDEO_ROOT.
 			if ok, err := statDir(abs); !ok && err == nil {
+				continue
+			}
+			if e.Type()&os.ModeSymlink != 0 && escapesRoot(videoRoot, abs) {
 				continue
 			}
 			rel, err := filepath.Rel(videoRoot, abs)
