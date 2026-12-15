@@ -13,7 +13,7 @@ COPY internal/web/ ./
 RUN npm run build
 
 # Stage 2: cross-compile the Go binary with the embedded SPA
-FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:ca6998586c00a2d9337f4ba25f3548ca39a5973b3f15e3d8353ed46fbb330fa2 AS backend
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS backend
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
