@@ -19,7 +19,7 @@
   "dependencies": {
     "@protomaps/basemaps": "^5.0.0",
     "maplibre-gl": "^6.23.0",
-    "pinia": "^3.0.0",
+    "pinia": "^4.1.1",
     "pmtiles": "^4.5.0",
     "temporal-polyfill": "^1.0.9",
     "vue": "^3.5.48",
